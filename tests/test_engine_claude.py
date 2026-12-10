@@ -153,6 +153,21 @@ def test_recursive_rm_inside_repo_is_allowed(repo):
     assert bash(repo, "rm -rf build") == (0, None)
 
 
+def test_recursive_rm_with_an_absolute_path_inside_repo_is_allowed(repo):
+    # Windows: git prints the root as C:/x/proj and Python builds C:\x\proj; both are the repo.
+    assert bash(repo, f"rm -rf {repo.as_posix()}/build") == (0, None)
+    assert bash(repo, f"rm -rf '{repo / 'build'}'") == (0, None)
+
+
+@pytest.mark.parametrize("spell", [str, lambda p: p.as_posix()], ids=["os-path", "posix-path"])
+def test_edit_of_committed_assertion_asks_however_the_path_is_spelled(repo, spell):
+    # Regression: on Windows every path looked outside the repo, so committed tests were unprotected.
+    d, reason = decision(edit(repo, "Edit", {
+        "file_path": spell(repo / "tests" / "test_calc.py"),
+        "old_string": "    assert add(1, 2) == 3", "new_string": "    assert add(1, 2) == 4"})[1])
+    assert d == "ask" and "tests/test_calc.py" in reason
+
+
 def test_plain_command_is_allowed(repo):
     assert bash(repo, "ls -la && git status") == (0, None)
 

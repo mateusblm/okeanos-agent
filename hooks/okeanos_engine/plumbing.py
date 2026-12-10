@@ -30,15 +30,17 @@ def committed(root, rel):
 
 
 def repo_root(cwd):
+    """The worktree root in the OS's own path form. On Windows git prints C:/x/y while os.path builds
+    C:\\x\\y, and every "is this path inside the repo" check compares the two."""
     code, out = run(["git", "rev-parse", "--show-toplevel"], cwd)
-    return out.strip() if code == 0 else None
+    return os.path.normpath(out.strip()) if code == 0 and out.strip() else None
 
 
 def git_common_dir(root):
     common = git(root, "rev-parse", "--git-common-dir") if root else None
     if not common:
         return None
-    return common if os.path.isabs(common) else os.path.join(root, common)
+    return os.path.normpath(common if os.path.isabs(common) else os.path.join(root, common))
 
 
 def fallback_dir(root, *sub):

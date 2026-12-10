@@ -212,7 +212,9 @@ def check_rm(toks, root):
         if expanded in ("/", "~", os.path.expanduser("~"), "*", ".", ".."):
             return (DENY, f"[Okeanos] `rm -r {target}` apaga demais. Remova caminhos específicos dentro do repositório.")
         absolute = os.path.normpath(expanded if os.path.isabs(expanded) else os.path.join(root or os.getcwd(), expanded))
-        if root and not (absolute == root or absolute.startswith(root + os.sep)) and not absolute.startswith("/tmp/"):
+        temp = tempfile.gettempdir()
+        in_temp = expanded.startswith("/tmp/") or (under(absolute, temp) and not under(temp, absolute))
+        if root and not under(absolute, root) and not in_temp:
             return (DENY, f"[Okeanos] `rm -r` fora do repositório ({target}). Se for intencional, o usuário roda o comando.")
     return None
 
@@ -412,7 +414,10 @@ def spawns_pty(segments):
 
 
 def under(path, directory):
-    return path == directory or path.startswith(directory + os.sep)
+    """path is directory or inside it. normcase: on Windows C:\\X and c:/x are the same place."""
+    path = os.path.normcase(os.path.normpath(path))
+    directory = os.path.normcase(os.path.normpath(directory))
+    return path == directory or path.startswith(directory.rstrip(os.sep) + os.sep)
 
 
 def state_dirs(root):
@@ -427,18 +432,22 @@ def state_dirs(root):
 def mentions_state(seg, dirs):
     if STATE_MENTION.search(seg):
         return True
-    return any(re.search(re.escape(d) + r"(/|$|[\s'\"):;,\]])", seg) for d in dirs)
+    # On Windows a command may spell C:\x\okeanos as C:/x/okeanos (or mix both), and /tmp/okeanos
+    # normalizes to \tmp\okeanos: any separator matches any separator.
+    flags = re.I if os.name == "nt" else 0
+    return any(re.search(r"[/\\]".join(re.escape(p) for p in re.split(r"[/\\]", d)) + r"([/\\]|$|[\s'\"):;,\]])",
+                         seg, flags) for d in dirs)
 
 
 def touches_okeanos_state(path, dirs):
     """Okeanos state (git dir and TMPDIR fallback) and the git hooks dir: all belong to the human."""
     path = os.path.normpath(path)
-    return any(under(path, d) for d in dirs) or bool(re.search(r"(^|/)\.git/(okeanos|hooks)(/|$)", path))
+    return any(under(path, d) for d in dirs) or bool(re.search(r"(^|[/\\])\.git[/\\](okeanos|hooks)([/\\]|$)", path))
 
 
 def okeanos_hook_file(path):
     """A project hook file (Codex, Cursor, Copilot) that exists and holds Okeanos entries."""
-    if not HOOK_FILE.search(path) or not os.path.isfile(path):
+    if not HOOK_FILE.search(path.replace(os.sep, "/")) or not os.path.isfile(path):
         return False
     try:
         with open(path, errors="ignore") as f:
@@ -627,9 +636,10 @@ def weakened_test_lines(old_text, new_text):
 def repo_file(root, path):
     """(full, rel) for a path inside the repo, else None."""
     full = os.path.normpath(path if os.path.isabs(path) else os.path.join(root, path))
-    if not full.startswith(root + os.sep):
+    if full == os.path.normpath(root) or not under(full, root):
         return None
-    return full, os.path.relpath(full, root)
+    # git paths and the test patterns use "/", whatever the OS.
+    return full, os.path.relpath(full, root).replace(os.sep, "/")
 
 
 def pre_edit(event, ctx):
