@@ -7,9 +7,11 @@ files the engine writes. Never imports engine internals.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -473,6 +475,46 @@ def test_oversized_diff_warns(repo):
     git(repo, "add", "-A")  # tracked, so the numstat counts it
     code, out = stop(repo)
     assert set(out) == {"systemMessage"} and "limite 5" in out["systemMessage"]
+
+
+def test_oversized_diff_warns_again_only_when_it_grows_a_band(repo):
+    set_checks(repo, {"maxChangedLines": 5})
+    session_start(repo)
+    (repo / "src" / "big.py").write_text("".join(f"X{i} = {i}\n" for i in range(20)))
+    git(repo, "add", "-A")
+    assert "limite 5" in stop(repo)[1]["systemMessage"]
+    (repo / "src" / "big.py").write_text("".join(f"X{i} = {i}\n" for i in range(21)))
+    git(repo, "add", "-A")
+    assert stop(repo) == (0, None)  # same band of 100 lines: already told
+    (repo / "src" / "big.py").write_text("".join(f"X{i} = {i}\n" for i in range(250)))
+    git(repo, "add", "-A")
+    assert "250 linhas alteradas" in stop(repo)[1]["systemMessage"]
+
+
+def timed_stop(root):
+    start = time.monotonic()
+    out = stop(root)
+    return time.monotonic() - start, out
+
+
+def test_huge_generated_file_does_not_slow_the_stop_down(repo, tmp_path):
+    # Regression: every stop diffed a 38 MB staged graph.json four times (34 s per turn).
+    def change(root):
+        session_start(root)
+        (root / "src" / "calc.py").write_text(SRC_FILE + "import os  # noqa\n")
+
+    small = tmp_path / "small"
+    shutil.copytree(repo, small)
+    change(small)
+    change(repo)
+    (repo / "graph.json").write_text("".join(f'{{"n": {i}, "label": "node {i}"}}\n' for i in range(600_000)))
+    git(repo, "add", "graph.json")
+
+    small_time, small_out = timed_stop(small)
+    big_time, big_out = timed_stop(repo)
+    assert "supressão nova em src/calc.py" in big_out[1]["reason"]
+    assert big_out == small_out
+    assert big_time < small_time * 3 + 0.5, (big_time, small_time)
 
 
 # ---------------------------------------------------------------------------
