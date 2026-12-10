@@ -380,11 +380,38 @@ def test_failing_done_blocks_then_escalates_after_three(repo):
         assert out["decision"] == "block"
         assert f"tentativa {attempt}/3" in out["reason"] and "FAILED" in out["reason"]
         assert HANDOFF in out["reason"]
+        (repo / "src" / "calc.py").write_text(SRC_FILE + f"# fix attempt {attempt}\n")  # the agent tries a fix
     code, out = stop(repo)
     assert set(out) == {"systemMessage"} and "3 vezes" in out["systemMessage"]
     assert stop(repo) == (0, None)  # escalated: same state doesn't block again
     kinds = [e["kind"] for e in metrics(repo)]
     assert kinds.count("stop:block") == 4 and kinds.count("stop:escalate") == 1
+
+
+FAIL_CMD = f'"{sys.executable}" -c "raise SystemExit(\'FAILED\')"'  # same in sh and cmd.exe
+
+
+def test_same_failure_with_nothing_changed_escalates_at_once(repo):
+    # The agent ended the turn again without touching anything: another block only burns a turn.
+    set_checks(repo, {"onDone": [{"name": "tests", "cmd": FAIL_CMD}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    assert "tentativa 1/3" in stop(repo)[1]["reason"]
+    code, out = stop(repo)
+    assert set(out) == {"systemMessage"}
+    assert "nada mudou" in out["systemMessage"] and "FAILED" in out["systemMessage"]
+    assert stop(repo) == (0, None)
+    kinds = [e["kind"] for e in metrics(repo)]
+    assert kinds.count("stop:block") == 1 and kinds.count("stop:escalate") == 1
+
+
+def test_missing_check_command_escalates_on_the_first_try(repo):
+    set_checks(repo, {"onDone": [{"name": "tests", "cmd": "okeanos-no-such-tool --check"}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    code, out = stop(repo)
+    assert set(out) == {"systemMessage"}
+    assert "ambiente" in out["systemMessage"] and "okeanos-no-such-tool" in out["systemMessage"]
 
 
 def test_handoff_line_lets_the_agent_stop_with_a_message(repo):
