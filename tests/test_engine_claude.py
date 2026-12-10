@@ -491,6 +491,15 @@ def test_oversized_diff_warns_again_only_when_it_grows_a_band(repo):
     assert "250 linhas alteradas" in stop(repo)[1]["systemMessage"]
 
 
+def test_size_warning_is_not_lost_behind_a_review_block(repo):
+    set_checks(repo, {"maxChangedLines": 5})
+    session_start(repo)
+    (repo / "src" / "big.py").write_text("".join(f"X{i} = {i}\n" for i in range(20)) + "import os  # noqa\n")
+    git(repo, "add", "-A")
+    assert stop(repo)[1]["decision"] == "block"  # the suppression is told first
+    assert "limite 5" in stop(repo)[1]["systemMessage"]
+
+
 def timed_stop(root):
     start = time.monotonic()
     out = stop(root)

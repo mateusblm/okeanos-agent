@@ -822,31 +822,71 @@ def post_edit(event, ctx):
 # stop: definition of done
 # ---------------------------------------------------------------------------
 
-def changed_files(root, base):
-    files = set()
-    if base:
-        files.update((git(root, "diff", "--name-only", base) or "").splitlines())
-    files.update((git(root, "diff", "--name-only", "HEAD") or "").splitlines())
-    files.update((git(root, "ls-files", "--others", "--exclude-standard") or "").splitlines())
-    return sorted(f for f in files if f)
+# A non-test file changed by more lines than this (a generated graph, a dump, a bundle) stays out of
+# the line-by-line checks: diffing it on every stop cost 34 s a turn on a 38 MB staged graph.json.
+BIG_FILE_LINES = 5000
+BIG_FILE_BYTES = 1_000_000
 
 
-def fingerprint(root, base, files):
-    h = hashlib.sha256()
-    h.update((git(root, "rev-parse", "HEAD") or "").encode())
-    h.update((git(root, "diff", base or "HEAD", "--no-color", timeout=20) or "").encode())
-    for rel in files:
-        full = os.path.join(root, rel)
-        if os.path.isfile(full) and git(root, "ls-files", "--error-unmatch", rel) is None:
+class SessionChanges:
+    """What changed since base, read from git once per stop and shared by every report."""
+
+    def __init__(self, root, base, checks):
+        self.root, self.base, self.checks = root, base, checks
+        self._numstat = self._diff = None
+        self.untracked = [f for f in (git(root, "ls-files", "--others", "--exclude-standard") or "").splitlines() if f]
+
+    def files(self):
+        files = set(self.untracked)
+        if self.base:
+            files.update((git(self.root, "diff", "--name-only", self.base) or "").splitlines())
+        files.update((git(self.root, "diff", "--name-only", "HEAD") or "").splitlines())
+        return sorted(f for f in files if f)
+
+    def numstat(self):
+        """[(added, removed, path)] of the tracked changes; added/removed are None for binary files."""
+        if self._numstat is None:
+            self._numstat = []
+            for line in (git(self.root, "diff", "--numstat", self.base or "HEAD") or "").splitlines():
+                parts = line.split("\t")
+                if len(parts) == 3:
+                    a, r = (int(parts[0]), int(parts[1])) if parts[0].isdigit() and parts[1].isdigit() else (None, None)
+                    self._numstat.append((a, r, parts[2]))
+        return self._numstat
+
+    def big(self):
+        return sorted(p for a, r, p in self.numstat()
+                      if a is not None and a + r > BIG_FILE_LINES and " => " not in p and not is_test(p, self.checks))
+
+    def diff(self):
+        if self._diff is None:
+            self._diff = session_diff(self.root, self.base, exclude=self.big()) if self.base else {}
+        return self._diff
+
+    def fingerprint(self):
+        """Changes whenever HEAD, the index or a changed file does, without reading the file contents:
+        git's blob ids for what it already hashed, size and mtime for the rest."""
+        h = hashlib.sha256()
+        h.update((git(self.root, "rev-parse", "HEAD") or "").encode())
+        raw = git(self.root, "diff", "--raw", "--no-renames", self.base or "HEAD", timeout=20) or ""
+        h.update(raw.encode())
+        on_disk = list(self.untracked)
+        for line in raw.splitlines():
+            meta, _, rel = line.partition("\t")
+            fields = meta.split()  # :old_mode new_mode old_blob new_blob status
+            if len(fields) >= 4 and set(fields[3]) == {"0"}:  # not hashed yet: changed in the worktree
+                on_disk.append(rel)
+        for rel in sorted(on_disk):
             try:
-                with open(full, "rb") as f:
-                    h.update(f.read(200_000))
-            except Exception:  # noqa: BLE001
-                pass
-    return h.hexdigest()
+                st = os.stat(os.path.join(self.root, rel))
+                h.update(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
+            except OSError:
+                h.update(f"{rel}\0gone\n".encode())
+        return h.hexdigest()
 
 
-def tamper_report(root, base, checks):
+def tamper_report(changes):
+    root, base, checks = changes.root, changes.base, changes.checks
     if not base:
         return []
     notes, deleted = [], set()
@@ -856,7 +896,7 @@ def tamper_report(root, base, checks):
             notes.append(f"teste apagado: {parts[1]}")
             deleted.add(parts[1])
     gone_by_file = []
-    for rel, (added, removed) in session_diff(root, base).items():
+    for rel, (added, removed) in changes.diff().items():
         if rel in deleted or not is_test(rel, checks):
             continue
         added = [t.strip() for _, t in added]
@@ -868,22 +908,18 @@ def tamper_report(root, base, checks):
     return notes + gone_by_file
 
 
-def suppression_report(root, base):
-    if not base:
+def suppression_report(changes):
+    if not changes.base:
         return []
     notes = [f"supressão nova em {rel}: {t.strip()[:80]}"
-             for rel, (added, _) in session_diff(root, base).items() if not is_doc(rel)
+             for rel, (added, _) in changes.diff().items() if not is_doc(rel)
              for _, t in added if SUPPRESSION.search(t)]
     return notes[:10]
 
 
-def changed_lines(root, base):
-    total = 0
-    for line in (git(root, "diff", "--numstat", base or "HEAD") or "").splitlines():
-        parts = line.split("\t")
-        if len(parts) == 3 and parts[0].isdigit() and not re.search(LOCKFILES, parts[2]) and not is_doc(parts[2]):
-            total += int(parts[0]) + int(parts[1])
-    return total
+def changed_lines(changes):
+    return sum(a + r for a, r, path in changes.numstat()
+               if a is not None and not re.search(LOCKFILES, path) and not is_doc(path))
 
 
 # ---------------------------------------------------------------------------
@@ -928,12 +964,14 @@ PY_EXCEPT = re.compile(r"^(?P<ind>\s*)except\b[^:]*:\s*(?P<rest>.*)$")
 ABSTRACT = re.compile(r"@(abc\.)?(abstractmethod|overload)\b|@typing\.overload\b")
 
 
-def session_diff(root, base):
+def session_diff(root, base, exclude=()):
     """{path: (added, removed)} of the tracked changes since base, uncommitted included,
-    each a list of (line number, text): new numbering for added lines, old for removed ones."""
+    each a list of (line number, text): new numbering for added lines, old for removed ones.
+    Paths in exclude are left out of the diff git produces."""
     files, added, removed, old_n, new_n = {}, None, None, 0, 0
     old_path = None
-    for line in (git(root, "diff", base, "-U0", "--no-color", "--no-ext-diff", timeout=20) or "").splitlines():
+    pathspec = ["--", "."] + [f":(exclude,literal){p}" for p in exclude] if exclude else []
+    for line in (git(root, "diff", base, "-U0", "--no-color", "--no-ext-diff", *pathspec, timeout=20) or "").splitlines():
         if line.startswith("--- "):
             old_path = line[6:] if line.startswith("--- a/") else None
         elif line.startswith("+++ "):
@@ -1137,10 +1175,16 @@ def python_stub_notes(rel, lines):
     return notes
 
 
-def stub_notes(root, diff, checks):
+def stub_notes(changes):
     """Stubs and empty catches in the added lines of non-test code files, untracked files included."""
+    root, diff, checks = changes.root, changes.diff(), changes.checks
     sources = {rel: added for rel, (added, _) in diff.items()}
-    for rel in (git(root, "ls-files", "--others", "--exclude-standard") or "").splitlines()[:500]:
+    for rel in changes.untracked[:500]:
+        try:
+            if os.path.getsize(os.path.join(root, rel)) > BIG_FILE_BYTES:
+                continue
+        except OSError:
+            continue
         text = file_text(root, rel)
         sources[rel] = list(enumerate(text.splitlines(), 1))
     notes = []
@@ -1166,12 +1210,12 @@ def stub_notes(root, diff, checks):
     return notes
 
 
-def quality_notice(root, base, checks, state, ctx):
+def quality_notice(changes, state, ctx):
     """The new findings as one block for the user ('' when there's none). Each finding is told once."""
+    root, base = changes.root, changes.base
     if not base:
         return ""
-    diff = session_diff(root, base)
-    notes = list(dict.fromkeys(ruler_notes(root, base) + config_notes(root, base, diff) + stub_notes(root, diff, checks)))
+    notes = list(dict.fromkeys(ruler_notes(root, base) + config_notes(root, base, changes.diff()) + stub_notes(changes)))
     shown = state.get("quality_shown", [])
     fresh = [n for n in notes if hashlib.sha256(n.encode()).hexdigest()[:16] not in shown]
     if not fresh:
@@ -1190,17 +1234,18 @@ def stop(event, ctx):
         return Decision()
     state = load_state(path)
     base = state.get("start_head") or git(root, "rev-parse", "HEAD")
-    changed = changed_files(root, base)
-    files = [f for f in changed if not is_doc(f)]
     checks = load_checks(root)
+    changes = SessionChanges(root, base, checks)
+    changed = changes.files()
+    files = [f for f in changed if not is_doc(f)]
     if not files:
         # Docs only, but the ruler (docs/agents/checks.json) is a doc too.
-        notice = quality_notice(root, base, checks, state, ctx) if changed else ""
+        notice = quality_notice(changes, state, ctx) if changed else ""
         if notice:
             save_state(path, state)
             return Decision(message="[Okeanos] " + notice)
         return Decision()
-    fp = fingerprint(root, base, files)
+    fp = changes.fingerprint()
     if fp in (state.get("passed_fp"), state.get("escalated_fp")):
         return Decision()
 
@@ -1217,7 +1262,7 @@ def stop(event, ctx):
         # The agent says the fix needs a user decision: stop now, but make the failure visible.
         state["blocks"] = 0
         state["escalated_fp"] = fp
-        notice = quality_notice(root, base, checks, state, ctx)
+        notice = quality_notice(changes, state, ctx)
         save_state(path, state)
         ctx.log("stop:handoff", failures[0].splitlines()[0])
         return Decision(message="[Okeanos] o agente parou com a definição de pronto falhando porque a correção "
@@ -1231,7 +1276,7 @@ def stop(event, ctx):
             ctx.log("stop:escalate", failures[0].splitlines()[0])
             state["blocks"] = 0
             state["escalated_fp"] = fp
-            notice = quality_notice(root, base, checks, state, ctx)
+            notice = quality_notice(changes, state, ctx)
             save_state(path, state)
             return Decision(message="[Okeanos] a definição de pronto falhou "
                                     f"{MAX_BLOCKS} vezes seguidas e precisa de você:\n\n" + "\n\n".join(failures)
@@ -1245,15 +1290,12 @@ def stop(event, ctx):
 
     state["blocks"] = 0
     warnings = []
-    tamper = tamper_report(root, base, checks)
-    suppressions = suppression_report(root, base)
-    size = changed_lines(root, base)
+    tamper = tamper_report(changes)
+    suppressions = suppression_report(changes)
+    size = changed_lines(changes)
     limit = int(checks.get("maxChangedLines", DEFAULT_MAX_LINES))
-    if size > limit:
-        warnings.append(f"{size} linhas alteradas nesta sessão (limite {limit}): considere dividir em tickets menores.")
-        if state.get("size_logged") != size // 100:
-            state["size_logged"] = size // 100
-            ctx.log("stop:size", size)
+    # Told once per band of 100 lines, when the turn ends: repeating it every turn only buries it.
+    oversized = size > limit and state.get("size_logged") != size // 100
     review = tamper + suppressions
     review_sig = hashlib.sha256("\n".join(review).encode()).hexdigest() if review else ""
     if review and state.get("tamper_sig") != review_sig:
@@ -1266,7 +1308,11 @@ def stop(event, ctx):
     if state.get("passed_fp") != fp:
         ctx.log("stop:pass", f"{size} linhas")
     state["passed_fp"] = fp
-    notice = quality_notice(root, base, checks, state, ctx)
+    if oversized:
+        warnings.append(f"{size} linhas alteradas nesta sessão (limite {limit}): considere dividir em tickets menores.")
+        state["size_logged"] = size // 100
+        ctx.log("stop:size", size)
+    notice = quality_notice(changes, state, ctx)
     save_state(path, state)
     if tamper:
         warnings.append("testes alterados: " + "; ".join(tamper))
