@@ -170,6 +170,22 @@ def test_edit_of_committed_assertion_asks_however_the_path_is_spelled(repo, spel
     assert d == "ask" and "tests/test_calc.py" in reason
 
 
+def test_plain_command_stays_cheap(repo, tmp_path):
+    # pre-bash runs before every shell command: no network modules, one git call.
+    trace = tmp_path / "git-trace.txt"
+    env = {k: v for k, v in os.environ.items() if k != "OKEANOS_HOOK_DEBUG"}
+    env.update({"GIT_TRACE": str(trace), "PYTHONPROFILEIMPORTTIME": "1"})
+    payload = {"session_id": "s1", "cwd": str(repo), "hook_event_name": "PreToolUse",
+               "tool_name": "Bash", "tool_input": {"command": "ls -la"}}
+    p = subprocess.run([sys.executable, str(ENGINE), "pre-bash"], input=json.dumps(payload), capture_output=True,
+                       text=True, env=env, timeout=120, cwd=NEUTRAL_CWD)
+    assert p.returncode == 0 and not p.stdout.strip()
+    imported = {line.rsplit("|", 1)[-1].strip() for line in p.stderr.splitlines() if line.startswith("import time:")}
+    assert not imported & {"urllib.request", "http.client", "ssl", "socket"}, sorted(imported)
+    git_calls = [l for l in trace.read_text(errors="replace").splitlines() if "trace: built-in: git" in l]
+    assert len(git_calls) <= 1, git_calls
+
+
 def test_plain_command_is_allowed(repo):
     assert bash(repo, "ls -la && git status") == (0, None)
 
