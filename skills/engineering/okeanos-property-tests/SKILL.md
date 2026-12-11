@@ -1,6 +1,6 @@
 ---
 name: okeanos-property-tests
-description: Derive property-based tests from the invariants in a spec and run them against the implementation, written by a separate agent that sees only the spec and the public interface. Use after implementing domain logic in a big feature or epic (parsers, calculations, state transitions, serialization), or when the user asks for property-based or generative tests.
+description: Property-based tests derived from a spec's invariants, written by a separate agent that sees only the spec and the public interface. Use after domain logic in a big feature or epic (parsers, calculations, state transitions), or when asked for property-based tests.
 ---
 
 # Property tests

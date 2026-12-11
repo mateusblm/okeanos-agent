@@ -1,6 +1,6 @@
 ---
 name: okeanos-onboard
-description: Write the Okeanos context a repo lacks - a short, human-approved context file (CLAUDE.md in Claude Code, AGENTS.md in other agents) and docs/agents/checks.json. Use at session start in a repo missing either, or when asked to create or refresh them or docs/agents/verificar.md.
+description: Write the Okeanos context a repo lacks - a short, approved context file (CLAUDE.md or AGENTS.md) and docs/agents/checks.json. Use at session start in a repo missing either, or when asked to refresh them or docs/agents/verificar.md.
 metadata:
   credits:
     skill: create-verification-skill
