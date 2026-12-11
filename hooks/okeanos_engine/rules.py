@@ -217,9 +217,7 @@ def check_rm(toks, root):
         if expanded in ("/", "~", os.path.expanduser("~"), "*", ".", ".."):
             return (DENY, f"[Okeanos] `rm -r {target}` apaga demais. Remova caminhos específicos dentro do repositório.")
         absolute = os.path.normpath(expanded if os.path.isabs(expanded) else os.path.join(root or os.getcwd(), expanded))
-        temp = tempfile.gettempdir()
-        in_temp = expanded.startswith("/tmp/") or (under(absolute, temp) and not under(temp, absolute))
-        if root and not under(absolute, root) and not in_temp:
+        if root and not under(absolute, root) and not expanded.startswith("/tmp/"):
             return (DENY, f"[Okeanos] `rm -r` fora do repositório ({target}). Se for intencional, o usuário roda o comando.")
     return None
 
@@ -255,7 +253,7 @@ def scan_secrets(root):
             continue
         try:
             full = os.path.join(root, rel)
-            if os.path.getsize(full) > 1_000_000:
+            if os.path.getsize(full) > BIG_FILE_BYTES:
                 continue
             with open(full, errors="ignore") as f:
                 text = f.read()
@@ -1285,7 +1283,7 @@ def stop(event, ctx):
     failures, missing = [], 0
     for check in checks.get("onDone", []):
         cmd = check.get("cmd", "")
-        if not cmd or not concerns(check, files):
+        if not cmd or not concerns(check, changed):
             continue
         code, out = run(cmd, root, timeout=int(check.get("timeout", 600)), shell=True)
         if code != 0:
