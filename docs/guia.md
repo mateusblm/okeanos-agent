@@ -135,6 +135,7 @@ O agente chama a maioria das skills sozinho, conforme a rota. As marcadas como *
 - **[okeanos-threat-model](../skills/engineering/okeanos-threat-model/SKILL.md)**: modelo de ameaças em até 15 linhas, com STRIDE. Cada mitigação vira critério de aceitação testável.
 - **[okeanos-code-review](../skills/engineering/okeanos-code-review/SKILL.md)**: revisão em dois eixos, padrões do repo e aderência à spec, em subagentes paralelos.
 - **[okeanos-as-built](../skills/engineering/okeanos-as-built/SKILL.md)**: documenta o que foi construído: arc42 com diagramas C4 e um doc por feature.
+- **[okeanos-gates](../skills/engineering/okeanos-gates/SKILL.md)**: o conteúdo dos gates: a pré-checagem do G1 e o resumo do G2 com o checklist de estabilidade. O agente carrega na hora de apresentar cada gate.
 - **[okeanos-pr](../skills/engineering/okeanos-pr/SKILL.md)**: escreve o corpo de um PR.
 - **[okeanos-wayfinder](../skills/engineering/okeanos-wayfinder/SKILL.md)**: planeja trabalho grande demais para uma sessão como um mapa de tickets de decisão.
 - **[okeanos-triage](../skills/engineering/okeanos-triage/SKILL.md)**: move issues e PRs externos por uma máquina de estados de triagem.

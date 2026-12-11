@@ -35,3 +35,4 @@ Nunca pode duas etapas de uma vez: sem isolar a variável, a medição não diz 
 
 | Data | Etapa | Período | Resultado |
 | :- | :- | :- | :- |
+| 2026-12-10 | Pré-checagem do G1 e checklist do G2 saem do prompt fixo para a skill `okeanos-gates`; a seção dos hooks é condensada (os hooks se explicam ao disparar). Não é poda: as etapas são as mesmas, muda quando o texto é carregado. | Até 2027-01-10 | Comparar G2 recusados, `stop:escalate` e itens do checklist faltando nos resumos do G2 com o período anterior. |
