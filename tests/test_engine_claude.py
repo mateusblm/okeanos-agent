@@ -538,6 +538,17 @@ def test_size_warning_is_not_lost_behind_a_review_block(repo):
     assert "limite 5" in stop(repo)[1]["systemMessage"]
 
 
+def test_files_left_out_as_too_big_are_told_once(repo):
+    session_start(repo)
+    (repo / "graph.json").write_text('{"n": 1}\n' * 150_000)  # ~1.4 MB of generated data
+    git(repo, "add", "graph.json")
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    code, out = stop(repo)
+    assert "graph.json" in out["systemMessage"] and "fora" in out["systemMessage"]
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed again\n")
+    assert stop(repo) == (0, None)
+
+
 def timed_stop(root):
     start = time.monotonic()
     out = stop(root)

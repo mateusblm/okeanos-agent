@@ -826,9 +826,9 @@ def post_edit(event, ctx):
 # stop: definition of done
 # ---------------------------------------------------------------------------
 
-# A non-test file changed by more lines than this (a generated graph, a dump, a bundle) stays out of
-# the line-by-line checks: diffing it on every stop cost 34 s a turn on a 38 MB staged graph.json.
-BIG_FILE_LINES = 5000
+# A changed file larger than this that isn't a test (a generated graph, a dump, a bundle) stays out of
+# every diff the stop reads, the line count included: diffing a 38 MB staged graph.json on every stop
+# cost 34 s a turn. The user is told once which files were left out.
 BIG_FILE_BYTES = 1_000_000
 
 
@@ -837,7 +837,7 @@ class SessionChanges:
 
     def __init__(self, root, base, checks):
         self.root, self.base, self.checks = root, base, checks
-        self._numstat = self._diff = None
+        self._raw = self._big = self._numstat = self._diff = None
         self.untracked = [f for f in (git(root, "ls-files", "--others", "--exclude-standard") or "").splitlines() if f]
 
     def files(self):
@@ -847,20 +847,37 @@ class SessionChanges:
         files.update((git(self.root, "diff", "--name-only", "HEAD") or "").splitlines())
         return sorted(f for f in files if f)
 
+    def raw(self):
+        """[(fields, path)] of `git diff --raw`: fields are old_mode new_mode old_blob new_blob status."""
+        if self._raw is None:
+            out = git(self.root, "diff", "--raw", "--no-renames", self.base or "HEAD", timeout=20) or ""
+            self._raw = [(meta.lstrip(":").split(), rel) for meta, _, rel in (l.partition("\t") for l in out.splitlines())]
+        return self._raw
+
+    def big(self):
+        """Changed tracked files over BIG_FILE_BYTES on disk that aren't tests."""
+        if self._big is None:
+            self._big = []
+            for _, rel in self.raw():
+                try:
+                    large = os.path.getsize(os.path.join(self.root, rel)) > BIG_FILE_BYTES
+                except OSError:
+                    large = False
+                if large and not is_test(rel, self.checks):
+                    self._big.append(rel)
+        return self._big
+
     def numstat(self):
         """[(added, removed, path)] of the tracked changes; added/removed are None for binary files."""
         if self._numstat is None:
             self._numstat = []
-            for line in (git(self.root, "diff", "--numstat", self.base or "HEAD") or "").splitlines():
+            out = git(self.root, "diff", "--numstat", self.base or "HEAD", *pathspec_without(self.big())) or ""
+            for line in out.splitlines():
                 parts = line.split("\t")
                 if len(parts) == 3:
                     a, r = (int(parts[0]), int(parts[1])) if parts[0].isdigit() and parts[1].isdigit() else (None, None)
                     self._numstat.append((a, r, parts[2]))
         return self._numstat
-
-    def big(self):
-        return sorted(p for a, r, p in self.numstat()
-                      if a is not None and a + r > BIG_FILE_LINES and " => " not in p and not is_test(p, self.checks))
 
     def diff(self):
         if self._diff is None:
@@ -872,12 +889,9 @@ class SessionChanges:
         git's blob ids for what it already hashed, size and mtime for the rest."""
         h = hashlib.sha256()
         h.update((git(self.root, "rev-parse", "HEAD") or "").encode())
-        raw = git(self.root, "diff", "--raw", "--no-renames", self.base or "HEAD", timeout=20) or ""
-        h.update(raw.encode())
         on_disk = list(self.untracked)
-        for line in raw.splitlines():
-            meta, _, rel = line.partition("\t")
-            fields = meta.split()  # :old_mode new_mode old_blob new_blob status
+        for fields, rel in self.raw():
+            h.update(f"{' '.join(fields)}\t{rel}\n".encode())
             if len(fields) >= 4 and set(fields[3]) == {"0"}:  # not hashed yet: changed in the worktree
                 on_disk.append(rel)
         for rel in sorted(on_disk):
@@ -968,14 +982,19 @@ PY_EXCEPT = re.compile(r"^(?P<ind>\s*)except\b[^:]*:\s*(?P<rest>.*)$")
 ABSTRACT = re.compile(r"@(abc\.)?(abstractmethod|overload)\b|@typing\.overload\b")
 
 
+def pathspec_without(paths):
+    """git pathspec arguments for "everything but these paths" ([] when there's nothing to leave out)."""
+    return ["--", "."] + [f":(exclude,literal){p}" for p in paths] if paths else []
+
+
 def session_diff(root, base, exclude=()):
     """{path: (added, removed)} of the tracked changes since base, uncommitted included,
     each a list of (line number, text): new numbering for added lines, old for removed ones.
     Paths in exclude are left out of the diff git produces."""
     files, added, removed, old_n, new_n = {}, None, None, 0, 0
     old_path = None
-    pathspec = ["--", "."] + [f":(exclude,literal){p}" for p in exclude] if exclude else []
-    for line in (git(root, "diff", base, "-U0", "--no-color", "--no-ext-diff", *pathspec, timeout=20) or "").splitlines():
+    for line in (git(root, "diff", base, "-U0", "--no-color", "--no-ext-diff", *pathspec_without(exclude),
+                     timeout=20) or "").splitlines():
         if line.startswith("--- "):
             old_path = line[6:] if line.startswith("--- a/") else None
         elif line.startswith("+++ "):
@@ -1319,6 +1338,13 @@ def stop(event, ctx):
         warnings.append(f"{size} linhas alteradas nesta sessão (limite {limit}): considere dividir em tickets menores.")
         state["size_logged"] = size // 100
         ctx.log("stop:size", size)
+    big = changes.big()
+    big_sig = hashlib.sha256("\n".join(big).encode()).hexdigest()[:16] if big else ""
+    if big and state.get("big_told") != big_sig:
+        listed = ", ".join(big[:MAX_LISTED]) + (f" (+{len(big) - MAX_LISTED})" if len(big) > MAX_LISTED else "")
+        warnings.append(f"arquivos com mais de {BIG_FILE_BYTES // 1_000_000} MB ficaram fora da contagem de linhas "
+                        f"e da análise linha a linha (gerados?): {listed}")
+        state["big_told"] = big_sig
     notice = quality_notice(changes, state, ctx)
     save_state(path, state)
     if tamper:
