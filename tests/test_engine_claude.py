@@ -416,6 +416,23 @@ def test_passing_check_with_non_utf8_output_passes(repo):
                 env={"PYTHONUTF8": "1"}) == (0, None)
 
 
+def test_check_with_paths_is_skipped_when_no_matching_file_changed(repo):
+    # A slow suite (140 s) ran at the end of every turn, even when the turn only touched unrelated files.
+    set_checks(repo, {"onDone": [{"name": "game", "cmd": FAIL_CMD, "paths": ["game/**", "tests/**"]}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    assert stop(repo) == (0, None)
+
+
+def test_check_with_paths_runs_when_a_matching_file_changed(repo):
+    set_checks(repo, {"onDone": [{"name": "game", "cmd": FAIL_CMD, "paths": ["game/**"]}]})
+    session_start(repo)
+    (repo / "game").mkdir()
+    (repo / "game" / "unit.py").write_text("HP = 10\n")
+    code, out = stop(repo)
+    assert out["decision"] == "block" and "FAILED" in out["reason"]
+
+
 def test_missing_check_command_escalates_on_the_first_try(repo):
     set_checks(repo, {"onDone": [{"name": "tests", "cmd": "okeanos-no-such-tool --check"}]})
     session_start(repo)
@@ -1098,6 +1115,11 @@ def asks_for_ruler(out):
     assert RULER in reason
     assert reason.splitlines()[-1] == f"Para aprovar: okeanos aprovar {RULER}"
     return reason
+
+
+def test_narrowing_a_done_command_with_paths_asks(ruled):
+    # paths makes a check run less often: that loosens the ruler.
+    asks_for_ruler(ruler_edit(ruled, '"cmd": "ruff check ."}', '"cmd": "ruff check .", "paths": ["src/**"]}')[1])
 
 
 def test_changing_a_done_command_asks(ruled):
