@@ -449,6 +449,25 @@ def test_check_with_paths_runs_when_a_matching_file_changed(repo):
     assert out["decision"] == "block" and "FAILED" in out["reason"]
 
 
+def test_check_with_paths_on_docs_runs_when_docs_changed_with_code(repo):
+    set_checks(repo, {"onDone": [{"name": "docs", "cmd": FAIL_CMD, "paths": ["docs/**"]}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "guia.md").write_text("# Guia\n")
+    code, out = stop(repo)
+    assert out["decision"] == "block" and "FAILED" in out["reason"]
+
+
+def test_loosened_test_is_still_caught_next_to_a_huge_generated_file(repo):
+    session_start(repo)
+    (repo / "tests" / "test_calc.py").write_text(TEST_FILE.replace("assert add(1, 2) == 3", "pass"))
+    (repo / "graph.json").write_text("".join(f'{{"n": {i}}}\n' for i in range(200_000)))
+    git(repo, "add", "graph.json")
+    code, out = stop(repo)
+    assert out["decision"] == "block" and "asserção" in out["reason"]
+
+
 def test_payload_and_answer_are_utf8_whatever_the_console_encoding(repo):
     # Regression: on Windows stdin/stdout followed the console code page (cp1252), so the handoff line
     # "precisa de você" never matched and every message reached the agent as "defini��o".
