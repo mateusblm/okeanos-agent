@@ -119,6 +119,12 @@ def main(argv=None):
     if dialect is None or not args:
         return 0
     hook = args[0]
+    # Agents speak UTF-8; on Windows the console code page (cp1252) would garble every accent both ways.
+    for stream in (sys.stdin, sys.stdout):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
     try:
         data = json.load(sys.stdin)
     except Exception:  # noqa: BLE001
