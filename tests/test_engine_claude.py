@@ -405,6 +405,17 @@ def test_same_failure_with_nothing_changed_escalates_at_once(repo):
     assert kinds.count("stop:block") == 1 and kinds.count("stop:escalate") == 1
 
 
+def test_passing_check_with_non_utf8_output_passes(repo):
+    # Regression: a decode error in the check's output was reported as the check failing.
+    cmd = f'"{sys.executable}" -c "import sys; sys.stdout.buffer.write(bytes([0xe7, 0xe3, 0x6f, 0x0a]))"'
+    set_checks(repo, {"onDone": [{"name": "tests", "cmd": cmd}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    assert hook("stop", {"session_id": "s1", "cwd": str(repo), "hook_event_name": "Stop",
+                         "stop_hook_active": False, "last_assistant_message": ""},
+                env={"PYTHONUTF8": "1"}) == (0, None)
+
+
 def test_missing_check_command_escalates_on_the_first_try(repo):
     set_checks(repo, {"onDone": [{"name": "tests", "cmd": "okeanos-no-such-tool --check"}]})
     session_start(repo)

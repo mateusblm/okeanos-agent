@@ -20,6 +20,10 @@ from .packages import check_package, package_requests
 from .plumbing import committed, fallback_dir, git, load_checks, load_state, run, save_state, state_path, tail
 
 MAX_BLOCKS = 3
+# A check command that the shell can't find: sh, dash, bash, and cmd.exe in English and Portuguese
+# (cmd.exe exits 1 and writes in the console code page, so only the unaccented words are matched).
+COMMAND_MISSING = re.compile(r"command not found|^\S*sh: \d+: .*: not found$|is not recognized as an internal or "
+                             r"external command|reconhecido como um comando interno", re.I | re.M)
 HANDOFF_MARK = "[Okeanos] precisa de você"
 # Still accepted from sessions and agents that started with the old process text.
 HANDOFF_MARKS = (HANDOFF_MARK, "**Okeanos** · precisa de você")
@@ -1249,7 +1253,7 @@ def stop(event, ctx):
     if fp in (state.get("passed_fp"), state.get("escalated_fp")):
         return Decision()
 
-    failures = []
+    failures, missing = [], 0
     for check in checks.get("onDone", []):
         cmd = check.get("cmd", "")
         if not cmd:
@@ -1257,30 +1261,33 @@ def stop(event, ctx):
         code, out = run(cmd, root, timeout=int(check.get("timeout", 600)), shell=True)
         if code != 0:
             failures.append(f"[{check.get('name', 'check')}] `{cmd}` falhou:\n{tail(out)}")
+            missing += code in (127, 9009) or bool(COMMAND_MISSING.search(out or ""))
 
-    if failures and any(mark in event.last_message for mark in HANDOFF_MARKS):
-        # The agent says the fix needs a user decision: stop now, but make the failure visible.
+    def escalate(kind, why):
+        """Stop now, the failure in front of the user: another block would only burn a turn."""
+        ctx.log(kind, failures[0].splitlines()[0])
         state["blocks"] = 0
         state["escalated_fp"] = fp
         notice = quality_notice(changes, state, ctx)
         save_state(path, state)
-        ctx.log("stop:handoff", failures[0].splitlines()[0])
-        return Decision(message="[Okeanos] o agente parou com a definição de pronto falhando porque a correção "
-                                "depende de uma decisão sua:\n\n" + "\n\n".join(failures)
-                                + ("\n\n" + notice if notice else ""))
+        return Decision(message=f"[Okeanos] {why}:\n\n" + "\n\n".join(failures) + ("\n\n" + notice if notice else ""))
+
+    if failures and any(mark in event.last_message for mark in HANDOFF_MARKS):
+        return escalate("stop:handoff", "o agente parou com a definição de pronto falhando porque a correção "
+                                        "depende de uma decisão sua")
+    if failures and missing == len(failures):
+        return escalate("stop:escalate", "a definição de pronto não roda neste ambiente (comando não encontrado). "
+                                         "Ajuste o ambiente ou o docs/agents/checks.json")
+    if failures and state.get("failed_fp") == fp:
+        return escalate("stop:escalate", "a definição de pronto continua falhando e nada mudou desde a última "
+                                         "tentativa: precisa de você")
 
     if failures:
         state["blocks"] = state.get("blocks", 0) + 1
+        state["failed_fp"] = fp
         ctx.log("stop:block", failures[0].splitlines()[0])
         if state["blocks"] > MAX_BLOCKS:
-            ctx.log("stop:escalate", failures[0].splitlines()[0])
-            state["blocks"] = 0
-            state["escalated_fp"] = fp
-            notice = quality_notice(changes, state, ctx)
-            save_state(path, state)
-            return Decision(message="[Okeanos] a definição de pronto falhou "
-                                    f"{MAX_BLOCKS} vezes seguidas e precisa de você:\n\n" + "\n\n".join(failures)
-                                    + ("\n\n" + notice if notice else ""))
+            return escalate("stop:escalate", f"a definição de pronto falhou {MAX_BLOCKS} vezes seguidas e precisa de você")
         save_state(path, state)
         return Decision(BLOCK, "[Okeanos] definição de pronto: corrija antes de encerrar "
                                f"(tentativa {state['blocks']}/{MAX_BLOCKS}). Se a correção depende de uma decisão do usuário "

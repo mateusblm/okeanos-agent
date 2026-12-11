@@ -11,7 +11,9 @@ import time
 
 def run(cmd, cwd, timeout=10, shell=False, env=None):
     try:
-        p = subprocess.run(cmd, cwd=cwd, shell=shell, capture_output=True, text=True, timeout=timeout, env=env)
+        # errors="replace": output in another encoding (cmd.exe's code page) must not turn into a failure.
+        p = subprocess.run(cmd, cwd=cwd, shell=shell, capture_output=True, text=True, errors="replace",
+                           timeout=timeout, env=env)
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except subprocess.TimeoutExpired:
         return 124, f"timed out after {timeout}s"
