@@ -449,6 +449,22 @@ def test_check_with_paths_runs_when_a_matching_file_changed(repo):
     assert out["decision"] == "block" and "FAILED" in out["reason"]
 
 
+def test_payload_and_answer_are_utf8_whatever_the_console_encoding(repo):
+    # Regression: on Windows stdin/stdout followed the console code page (cp1252), so the handoff line
+    # "precisa de você" never matched and every message reached the agent as "defini��o".
+    set_checks(repo, {"onDone": [{"name": "tests", "cmd": FAIL_CMD}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    payload = {"session_id": "s1", "cwd": str(repo), "hook_event_name": "Stop", "stop_hook_active": False,
+               "last_assistant_message": "Preciso que você decida.\n\n" + HANDOFF}
+    env = {k: v for k, v in os.environ.items() if k not in ("OKEANOS_HOOK_DEBUG", "PYTHONUTF8")}
+    env["PYTHONIOENCODING"] = "cp1252"
+    p = subprocess.run([sys.executable, str(ENGINE), "stop"], input=json.dumps(payload, ensure_ascii=False).encode(),
+                       capture_output=True, env=env, timeout=120, cwd=NEUTRAL_CWD)
+    out = json.loads(p.stdout.decode("utf-8"))
+    assert set(out) == {"systemMessage"} and "decisão sua" in out["systemMessage"]
+
+
 def test_missing_check_command_escalates_on_the_first_try(repo):
     set_checks(repo, {"onDone": [{"name": "tests", "cmd": "okeanos-no-such-tool --check"}]})
     session_start(repo)
