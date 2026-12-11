@@ -687,10 +687,25 @@ def test_every_metrics_event_names_the_agent(repo):
     assert all(e["agent"] == "claude" for e in events)
 
 
+def test_hooks_json_runs_the_engine_directly_and_skips_without_python(tmp_path):
+    # No second shell per tool call; without python3 the hook still exits 0 and stays silent.
+    wiring = json.loads((ENGINE.parent / "hooks.json").read_text())
+    command = wiring["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert "/hooks/okeanos.py" in command and "hooks/run" not in command
+    sh = shutil.which("sh")
+    if not sh:
+        pytest.skip("no sh")
+    empty_path = tmp_path / "bin"
+    empty_path.mkdir()
+    p = subprocess.run([sh, "-c", command], capture_output=True, text=True, timeout=30,
+                       env={"PATH": str(empty_path), "CLAUDE_PLUGIN_ROOT": str(ENGINE.parent.parent)})
+    assert (p.returncode, p.stdout) == (0, "")
+
+
 def test_hooks_json_wires_the_claude_dialect():
     wiring = json.loads((ENGINE.parent / "hooks.json").read_text())
     commands = [h["command"] for groups in wiring["hooks"].values() for g in groups for h in g["hooks"]
-                if "/hooks/run" in h["command"]]
+                if "/hooks/run" in h["command"] or "/hooks/okeanos.py" in h["command"]]
     assert commands and all("--agent claude" in c for c in commands)
 
 
