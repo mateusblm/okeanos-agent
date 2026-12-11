@@ -1,6 +1,6 @@
 ---
 name: okeanos-performance
-description: Measure-first performance work - baseline, find the real bottleneck, change one thing, keep it only if it beats the noise, then protect it. Use when something is slow, a performance regression shows up, a performance budget (bundle size, LCP, p95 latency) is at stake, or the user asks to optimise or speed something up.
+description: Measure-first performance work - baseline, find the real bottleneck, change one thing, keep it only if it beats the noise. Use when something is slow, regressed, or a budget (bundle size, LCP, p95 latency) is at stake, or when asked to optimise.
 metadata:
   credits:
     - skill: performance-optimization, web-performance-auditor

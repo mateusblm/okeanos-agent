@@ -103,7 +103,7 @@ Os comandos de cada projeto ficam em `docs/agents/checks.json`. O `okeanos-onboa
 - `maxChangedLines`: limite do aviso de tamanho. Padrão 400.
 - `testPatterns`: regexes extras para reconhecer arquivos de teste em layouts fora do comum.
 
-Cada comando aceita `timeout` em segundos.
+Cada comando aceita `timeout` em segundos. Um comando do `onDone` também aceita `paths`, uma lista de padrões glob (`*` atravessa pastas: `game/**`, `*.py`): no fim do turno ele só roda se algum arquivo alterado na sessão casa com um deles. Serve para uma suíte lenta que só importa a uma parte do repo. No `pre-push` todos os comandos rodam, com ou sem `paths`. Acrescentar `paths` a um comando commitado afrouxa a régua e pede a sua aprovação.
 
 Em projetos com algo para rodar (servidor, CLI, UI, worker), o `okeanos-onboard` também propõe `docs/agents/verificar.md`: como subir, checar, exercitar o caminho principal, que evidência guardar e como limpar. O `okeanos-implement` segue esse roteiro para produzir a evidência de execução do G2.
 
@@ -135,6 +135,7 @@ O agente chama a maioria das skills sozinho, conforme a rota. As marcadas como *
 - **[okeanos-threat-model](../skills/engineering/okeanos-threat-model/SKILL.md)**: modelo de ameaças em até 15 linhas, com STRIDE. Cada mitigação vira critério de aceitação testável.
 - **[okeanos-code-review](../skills/engineering/okeanos-code-review/SKILL.md)**: revisão em dois eixos, padrões do repo e aderência à spec, em subagentes paralelos.
 - **[okeanos-as-built](../skills/engineering/okeanos-as-built/SKILL.md)**: documenta o que foi construído: arc42 com diagramas C4 e um doc por feature.
+- **[okeanos-gates](../skills/engineering/okeanos-gates/SKILL.md)**: o conteúdo dos gates: a pré-checagem do G1 e o resumo do G2 com o checklist de estabilidade. O agente carrega na hora de apresentar cada gate.
 - **[okeanos-pr](../skills/engineering/okeanos-pr/SKILL.md)**: escreve o corpo de um PR.
 - **[okeanos-wayfinder](../skills/engineering/okeanos-wayfinder/SKILL.md)**: planeja trabalho grande demais para uma sessão como um mapa de tickets de decisão.
 - **[okeanos-triage](../skills/engineering/okeanos-triage/SKILL.md)**: move issues e PRs externos por uma máquina de estados de triagem.

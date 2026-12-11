@@ -1,6 +1,6 @@
 ---
 name: okeanos-as-built
-description: Document what was actually built at the end of a flow - an arc42 architecture doc with C4 diagrams (context, container, component, dynamic, deployment) kept up to date, plus a per-feature doc. Use when the user agreed to generate the docs after code-review, or when the user asks to document, diagram, or explain the architecture of implemented work.
+description: Document what was built - an up-to-date arc42 architecture doc with C4 diagrams plus a per-feature doc. Use when the user agreed to the docs after code-review, or asks to document, diagram, or explain the architecture of implemented work.
 ---
 
 # As-built

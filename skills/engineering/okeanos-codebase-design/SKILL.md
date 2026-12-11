@@ -1,6 +1,6 @@
 ---
 name: okeanos-codebase-design
-description: Shared vocabulary for designing deep modules. Use when the user wants to design or improve a module's interface, find deepening opportunities, decide where a seam goes, make code more testable or AI-navigable, design a public contract (HTTP route, CLI, persisted or wire schema), or when another skill needs the deep-module vocabulary.
+description: Shared vocabulary for deep modules. Use to design or improve a module's interface, find deepening opportunities, place a seam, make code testable, design a public contract (HTTP route, CLI, schema), or when another skill needs the vocabulary.
 metadata:
   credits:
     - skill: api-and-interface-design

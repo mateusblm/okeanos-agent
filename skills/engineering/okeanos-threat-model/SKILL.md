@@ -1,6 +1,6 @@
 ---
 name: okeanos-threat-model
-description: Lightweight threat model for a change, in at most 15 lines - the four Threat Modeling Manifesto questions with STRIDE as the prompt list, each mitigation turned into a testable acceptance criterion. Use when a change touches authentication or authorization, external input, persisted or personal data, secrets, third-party network calls, or LLM calls, or when the user asks about the security of a design.
+description: Threat model of a change in at most 15 lines, with STRIDE; each mitigation a testable criterion. Use when a change touches auth, external input, stored or personal data, secrets, third-party or LLM calls, or when asked about a design's security.
 ---
 
 # Threat model
