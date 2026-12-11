@@ -103,7 +103,7 @@ Os comandos de cada projeto ficam em `docs/agents/checks.json`. O `okeanos-onboa
 - `maxChangedLines`: limite do aviso de tamanho. Padrão 400.
 - `testPatterns`: regexes extras para reconhecer arquivos de teste em layouts fora do comum.
 
-Cada comando aceita `timeout` em segundos.
+Cada comando aceita `timeout` em segundos. Um comando do `onDone` também aceita `paths`, uma lista de padrões glob (`*` atravessa pastas: `game/**`, `*.py`): no fim do turno ele só roda se algum arquivo alterado na sessão casa com um deles. Serve para uma suíte lenta que só importa a uma parte do repo. No `pre-push` todos os comandos rodam, com ou sem `paths`. Acrescentar `paths` a um comando commitado afrouxa a régua e pede a sua aprovação.
 
 Em projetos com algo para rodar (servidor, CLI, UI, worker), o `okeanos-onboard` também propõe `docs/agents/verificar.md`: como subir, checar, exercitar o caminho principal, que evidência guardar e como limpar. O `okeanos-implement` segue esse roteiro para produzir a evidência de execução do G2.
 

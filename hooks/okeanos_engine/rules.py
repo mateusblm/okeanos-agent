@@ -5,6 +5,7 @@ docs/agents/checks.json (written by the okeanos-onboard skill); state lives unde
 <git-common-dir>/okeanos/, never in the working tree.
 """
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -689,7 +690,7 @@ def pre_edit(event, ctx):
 
 RULER = "docs/agents/checks.json"
 RULER_LISTS = ("onDone", "onEdit")
-RULER_FIELDS = ("cmd", "ext", "timeout")  # what a check does; its name is only a label
+RULER_FIELDS = ("cmd", "ext", "timeout", "paths")  # what a check does; its name is only a label
 RULER_SHELL = ("[Okeanos] este comando escreve, move ou apaga a régua de qualidade commitada (" + RULER + "). "
                "Pelo shell não dá para ver se ela fica mais frouxa: mudar exige a sua aprovação. "
                "Para acrescentar checagens ou baixar o maxChangedLines, edite o arquivo com a ferramenta de edição, "
@@ -701,8 +702,8 @@ MAX_LISTED = 8  # items shown in one notice
 def ruler_loosening(old_text, new_text):
     """How new_text loosens the committed checks.json old_text: [] if it doesn't.
 
-    Loosening: invalid JSON or not an object; an onDone/onEdit entry gone or with another cmd, ext or
-    timeout (entries match by those fields, in any order; renaming is fine); maxChangedLines raised,
+    Loosening: invalid JSON or not an object; an onDone/onEdit entry gone or with another cmd, ext,
+    timeout or paths (entries match by those fields, in any order; renaming is fine); maxChangedLines raised,
     not an integer, or removed when the HEAD had one; a testPatterns entry gone.
     """
     try:
@@ -734,7 +735,7 @@ def ruler_loosening(old_text, new_text):
                 left.remove(key)
             else:
                 cmd = entry.get("cmd") if isinstance(entry, dict) else entry
-                found.append(f"{name}: `{cmd}` removido ou alterado (cmd, ext ou timeout)")
+                found.append(f"{name}: `{cmd}` removido ou alterado (cmd, ext, timeout ou paths)")
     old_limit = old.get("maxChangedLines", DEFAULT_MAX_LINES)
     old_limit = old_limit if isinstance(old_limit, int) and not isinstance(old_limit, bool) else DEFAULT_MAX_LINES
     if "maxChangedLines" in new:
@@ -1250,6 +1251,15 @@ def quality_notice(changes, state, ctx):
             + "\n- ".join(fresh[:15]))
 
 
+def concerns(check, files):
+    """Whether a check with "paths" (glob patterns; `*` crosses folders, so `game/**` and `*.py` match at any
+    depth) has a changed file to look at. A check without "paths" always runs."""
+    patterns = check.get("paths")
+    if not isinstance(patterns, list) or not patterns:
+        return True
+    return any(fnmatch.fnmatchcase(f, str(p)) for f in files for p in patterns)
+
+
 def stop(event, ctx):
     root = ctx.root
     path = state_path(root, event.session_id)
@@ -1275,7 +1285,7 @@ def stop(event, ctx):
     failures, missing = [], 0
     for check in checks.get("onDone", []):
         cmd = check.get("cmd", "")
-        if not cmd:
+        if not cmd or not concerns(check, files):
             continue
         code, out = run(cmd, root, timeout=int(check.get("timeout", 600)), shell=True)
         if code != 0:
