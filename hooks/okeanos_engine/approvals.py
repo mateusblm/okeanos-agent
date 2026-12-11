@@ -10,7 +10,7 @@ import os
 import tempfile
 import time
 
-from .plumbing import git
+from .plumbing import git_common_dir
 
 TTL = 600  # ten minutes
 PUSH = "push"
@@ -26,12 +26,8 @@ def now():
 
 def state_dir(root):
     """<git-common-dir>/okeanos for the repo at root, without creating it; None outside a repo."""
-    common = git(root, "rev-parse", "--git-common-dir") if root else None
-    if not common:
-        return None
-    if not os.path.isabs(common):
-        common = os.path.join(root, common)
-    return os.path.normpath(os.path.join(common, "okeanos"))
+    common = git_common_dir(root)
+    return os.path.join(common, "okeanos") if common else None
 
 
 def path(root):

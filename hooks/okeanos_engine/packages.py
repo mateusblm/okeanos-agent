@@ -3,9 +3,6 @@
 import json
 import os
 import re
-import urllib.error
-import urllib.parse
-import urllib.request
 
 from .model import ASK, DENY
 
@@ -93,6 +90,7 @@ def package_requests(toks):
 
 
 def fetch_json(url, timeout=4):
+    import urllib.request  # loads urllib.error and urllib.parse too; here because every hook imports this module
     fake = os.environ.get("OKEANOS_REGISTRY_FAKE")
     if fake:
         # Tests: a JSON map {url: body | http_status}; a url not in the map behaves as offline.
@@ -128,6 +126,7 @@ def edit_distance(a, b):
 
 def check_package(eco, name):
     """Return (action, reason) or None when the package looks fine or can't be checked."""
+    import urllib.request  # loads urllib.error and urllib.parse too; here because every hook imports this module
     concerns = []
     try:
         if eco == "npm":
