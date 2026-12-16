@@ -493,6 +493,46 @@ def test_missing_check_command_escalates_on_the_first_try(repo):
     assert "ambiente" in out["systemMessage"] and "okeanos-no-such-tool" in out["systemMessage"]
 
 
+def test_missing_python_module_escalates_on_the_first_try(repo):
+    # `python3 -m pytest` without pytest installed: nothing in the code to fix.
+    set_checks(repo, {"onDone": [{"name": "tests", "cmd": f'"{sys.executable}" -m okeanos_no_such_module'}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    code, out = stop(repo)
+    assert set(out) == {"systemMessage"} and "ambiente" in out["systemMessage"]
+
+
+# The failure the check prints: the text of a file in the repo, plus a duration that changes on every run.
+SHOW_CMD = (f'"{sys.executable}" -c "import time; '
+            f'raise SystemExit(open(\'state.txt\').read() + \' in %.3fs\' % (time.time() % 9))"')
+
+
+def hand_off_failure(repo, text="FAIL lease: the game is running"):
+    set_checks(repo, {"onDone": [{"name": "battery", "cmd": SHOW_CMD}]})
+    (repo / "state.txt").write_text(text)
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    code, out = stop(repo)
+    assert out["decision"] == "block"
+    code, out = stop(repo, last="O jogo está aberto e segura a porta; precisa fechar.\n\n" + HANDOFF)
+    assert set(out) == {"systemMessage"}
+
+
+def test_failure_already_handed_to_the_user_does_not_block_the_next_turns(repo):
+    hand_off_failure(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed again in a later turn\n")
+    code, out = stop(repo)
+    assert set(out) == {"systemMessage"} and "como antes" in out["systemMessage"] and "battery" in out["systemMessage"]
+
+
+def test_a_new_failure_in_the_same_check_blocks_again(repo):
+    hand_off_failure(repo)
+    (repo / "state.txt").write_text("FAIL lease: the game is running\nFAIL s09_recovery: 38/39 passed")
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed again in a later turn\n")
+    code, out = stop(repo)
+    assert out["decision"] == "block" and "s09_recovery" in out["reason"]
+
+
 def test_handoff_line_lets_the_agent_stop_with_a_message(repo):
     set_checks(repo, {"onDone": [{"name": "tests", "cmd": "echo FAILED; exit 1"}]})
     session_start(repo)
