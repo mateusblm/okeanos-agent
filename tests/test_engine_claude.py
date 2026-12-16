@@ -533,6 +533,14 @@ def test_a_new_failure_in_the_same_check_blocks_again(repo):
     assert out["decision"] == "block" and "s09_recovery" in out["reason"]
 
 
+def test_one_more_failing_test_in_the_same_line_blocks_again(repo):
+    hand_off_failure(repo, "FAIL s09_recovery: 38/39 passed")
+    (repo / "state.txt").write_text("FAIL s09_recovery: 37/39 passed")
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed again in a later turn\n")
+    code, out = stop(repo)
+    assert out["decision"] == "block" and "37/39" in out["reason"]
+
+
 def test_handoff_line_lets_the_agent_stop_with_a_message(repo):
     set_checks(repo, {"onDone": [{"name": "tests", "cmd": "echo FAILED; exit 1"}]})
     session_start(repo)
