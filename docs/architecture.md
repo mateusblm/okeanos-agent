@@ -381,8 +381,10 @@ sequenceDiagram
     Regras->>Checks: roda cada comando onDone
     alt falhou e a mensagem tem a linha de handoff
       Regras-->>Agente: allow, aviso ao usuário, métrica stop:handoff
-    else falhou pela quarta vez seguida
+    else comando não existe, nada mudou desde a falha, ou quarta vez seguida
       Regras-->>Agente: allow, falha escalada ao usuário, métrica stop:escalate
+    else mesma falha que o usuário já recebeu (linhas de falha sem tempos, caminhos e ids)
+      Regras-->>Agente: allow, aviso de uma linha, métrica stop:known
     else falhou
       Regras->>Sessao: bloqueios + 1
       Regras-->>Dialeto: Decision block com a saída dos comandos
