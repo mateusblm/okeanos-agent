@@ -30,7 +30,7 @@ COMMAND_MISSING = re.compile(r"command not found|^\S*sh: \d+: .*: not found$|is 
 # (timestamps, ids, ports), which change on every run. Small numbers stay: "38/39 passed" is a different failure.
 FAILURE_LINE = re.compile(r"\b(fail|failed|failure|error|errors|exception|assert)\b", re.I)
 FAILURE_NOISE = [(re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:ms|s|sec|seconds)\b"), "<t>"),
-                 (re.compile(r"\S*[\\/]\S*"), "<path>"),
+                 (re.compile(r"\S*[A-Za-z]\S*[\\/]\S*|\S*[\\/]\S*[A-Za-z]\S*"), "<path>"),  # not "38/39"
                  (re.compile(r"\b[0-9a-f]{7,}\b", re.I), "<id>"),
                  (re.compile(r"\d{4,}"), "<n>")]
 HANDOFF_MARK = "[Okeanos] precisa de você"
