@@ -21,6 +21,7 @@
     "./skills/engineering/okeanos-diagnose",
     "./skills/engineering/okeanos-domain-modeling",
     "./skills/engineering/okeanos-frontend-ui",
+    "./skills/engineering/okeanos-gates",
     "./skills/engineering/okeanos-grill-with-docs",
     "./skills/engineering/okeanos-implement",
     "./skills/engineering/okeanos-implement-spec",

@@ -32,6 +32,8 @@ The route most work travels. You have an idea and want it built.
 
    Before it ships, **`/okeanos-as-built`** documents what was actually built: a per-feature doc with Mermaid diagrams (modules, main flow, data), and an update to the living `docs/architecture.md`. It reads the code and diff, not the plan, so the docs match what exists. It costs a lot of tokens, so it's offered with a recommendation and runs only when you say yes.
 
+   Two hard stops frame the build: G1 before production code, G2 before publishing. **`/okeanos-gates`** holds what each one shows (the G1 pre-check, the G2 summary and stability checklist); the agent loads it right before presenting a gate.
+
    When the work goes up as a pull request, **`/okeanos-pr`** shapes the body: the smallest visual that shows the change, before/after evidence that it works, and a one-way or two-way door call. It's model-invoked, so the agent reaches for it whenever it writes a PR.
 
 4. **`/okeanos-retro`** closes the loop. After a build, and especially one that went sideways, it looks back over the session and suggests changes to the agent's **environment**, not the code: navigation pointers, automated checks, the coding standards `/okeanos-code-review` enforces, steering files, tooling. Mechanical mistakes become deterministic checks; judgement calls become coding standards. The next build then starts from a better environment.

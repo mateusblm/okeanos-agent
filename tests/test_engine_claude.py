@@ -7,9 +7,11 @@ files the engine writes. Never imports engine internals.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -151,6 +153,37 @@ def test_recursive_rm_outside_repo_is_denied(repo):
 
 def test_recursive_rm_inside_repo_is_allowed(repo):
     assert bash(repo, "rm -rf build") == (0, None)
+
+
+def test_recursive_rm_with_an_absolute_path_inside_repo_is_allowed(repo):
+    # Windows: git prints the root as C:/x/proj and Python builds C:\x\proj; both are the repo.
+    assert bash(repo, f"rm -rf {repo.as_posix()}/build") == (0, None)
+    assert bash(repo, f"rm -rf '{repo / 'build'}'") == (0, None)
+
+
+@pytest.mark.parametrize("spell", [str, lambda p: p.as_posix()], ids=["os-path", "posix-path"])
+def test_edit_of_committed_assertion_asks_however_the_path_is_spelled(repo, spell):
+    # Regression: on Windows every path looked outside the repo, so committed tests were unprotected.
+    d, reason = decision(edit(repo, "Edit", {
+        "file_path": spell(repo / "tests" / "test_calc.py"),
+        "old_string": "    assert add(1, 2) == 3", "new_string": "    assert add(1, 2) == 4"})[1])
+    assert d == "ask" and "tests/test_calc.py" in reason
+
+
+def test_plain_command_stays_cheap(repo, tmp_path):
+    # pre-bash runs before every shell command: no network modules, one git call.
+    trace = tmp_path / "git-trace.txt"
+    env = {k: v for k, v in os.environ.items() if k != "OKEANOS_HOOK_DEBUG"}
+    env.update({"GIT_TRACE": str(trace), "PYTHONPROFILEIMPORTTIME": "1"})
+    payload = {"session_id": "s1", "cwd": str(repo), "hook_event_name": "PreToolUse",
+               "tool_name": "Bash", "tool_input": {"command": "ls -la"}}
+    p = subprocess.run([sys.executable, str(ENGINE), "pre-bash"], input=json.dumps(payload), capture_output=True,
+                       text=True, env=env, timeout=120, cwd=NEUTRAL_CWD)
+    assert p.returncode == 0 and not p.stdout.strip()
+    imported = {line.rsplit("|", 1)[-1].strip() for line in p.stderr.splitlines() if line.startswith("import time:")}
+    assert not imported & {"urllib.request", "http.client", "ssl", "socket"}, sorted(imported)
+    git_calls = [l for l in trace.read_text(errors="replace").splitlines() if "trace: built-in: git" in l]
+    assert len(git_calls) <= 1, git_calls
 
 
 def test_plain_command_is_allowed(repo):
@@ -363,11 +396,101 @@ def test_failing_done_blocks_then_escalates_after_three(repo):
         assert out["decision"] == "block"
         assert f"tentativa {attempt}/3" in out["reason"] and "FAILED" in out["reason"]
         assert HANDOFF in out["reason"]
+        (repo / "src" / "calc.py").write_text(SRC_FILE + f"# fix attempt {attempt}\n")  # the agent tries a fix
     code, out = stop(repo)
     assert set(out) == {"systemMessage"} and "3 vezes" in out["systemMessage"]
     assert stop(repo) == (0, None)  # escalated: same state doesn't block again
     kinds = [e["kind"] for e in metrics(repo)]
     assert kinds.count("stop:block") == 4 and kinds.count("stop:escalate") == 1
+
+
+FAIL_CMD = f'"{sys.executable}" -c "raise SystemExit(\'FAILED\')"'  # same in sh and cmd.exe
+
+
+def test_same_failure_with_nothing_changed_escalates_at_once(repo):
+    # The agent ended the turn again without touching anything: another block only burns a turn.
+    set_checks(repo, {"onDone": [{"name": "tests", "cmd": FAIL_CMD}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    assert "tentativa 1/3" in stop(repo)[1]["reason"]
+    code, out = stop(repo)
+    assert set(out) == {"systemMessage"}
+    assert "nada mudou" in out["systemMessage"] and "FAILED" in out["systemMessage"]
+    assert stop(repo) == (0, None)
+    kinds = [e["kind"] for e in metrics(repo)]
+    assert kinds.count("stop:block") == 1 and kinds.count("stop:escalate") == 1
+
+
+def test_passing_check_with_non_utf8_output_passes(repo):
+    # Regression: a decode error in the check's output was reported as the check failing.
+    cmd = f'"{sys.executable}" -c "import sys; sys.stdout.buffer.write(bytes([0xe7, 0xe3, 0x6f, 0x0a]))"'
+    set_checks(repo, {"onDone": [{"name": "tests", "cmd": cmd}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    assert hook("stop", {"session_id": "s1", "cwd": str(repo), "hook_event_name": "Stop",
+                         "stop_hook_active": False, "last_assistant_message": ""},
+                env={"PYTHONUTF8": "1"}) == (0, None)
+
+
+def test_check_with_paths_is_skipped_when_no_matching_file_changed(repo):
+    # A slow suite (140 s) ran at the end of every turn, even when the turn only touched unrelated files.
+    set_checks(repo, {"onDone": [{"name": "game", "cmd": FAIL_CMD, "paths": ["game/**", "tests/**"]}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    assert stop(repo) == (0, None)
+
+
+def test_check_with_paths_runs_when_a_matching_file_changed(repo):
+    set_checks(repo, {"onDone": [{"name": "game", "cmd": FAIL_CMD, "paths": ["game/**"]}]})
+    session_start(repo)
+    (repo / "game").mkdir()
+    (repo / "game" / "unit.py").write_text("HP = 10\n")
+    code, out = stop(repo)
+    assert out["decision"] == "block" and "FAILED" in out["reason"]
+
+
+def test_check_with_paths_on_docs_runs_when_docs_changed_with_code(repo):
+    set_checks(repo, {"onDone": [{"name": "docs", "cmd": FAIL_CMD, "paths": ["docs/**"]}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "guia.md").write_text("# Guia\n")
+    code, out = stop(repo)
+    assert out["decision"] == "block" and "FAILED" in out["reason"]
+
+
+def test_loosened_test_is_still_caught_next_to_a_huge_generated_file(repo):
+    session_start(repo)
+    (repo / "tests" / "test_calc.py").write_text(TEST_FILE.replace("assert add(1, 2) == 3", "pass"))
+    (repo / "graph.json").write_text("".join(f'{{"n": {i}}}\n' for i in range(200_000)))
+    git(repo, "add", "graph.json")
+    code, out = stop(repo)
+    assert out["decision"] == "block" and "asserção" in out["reason"]
+
+
+def test_payload_and_answer_are_utf8_whatever_the_console_encoding(repo):
+    # Regression: on Windows stdin/stdout followed the console code page (cp1252), so the handoff line
+    # "precisa de você" never matched and every message reached the agent as "defini��o".
+    set_checks(repo, {"onDone": [{"name": "tests", "cmd": FAIL_CMD}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    payload = {"session_id": "s1", "cwd": str(repo), "hook_event_name": "Stop", "stop_hook_active": False,
+               "last_assistant_message": "Preciso que você decida.\n\n" + HANDOFF}
+    env = {k: v for k, v in os.environ.items() if k not in ("OKEANOS_HOOK_DEBUG", "PYTHONUTF8")}
+    env["PYTHONIOENCODING"] = "cp1252"
+    p = subprocess.run([sys.executable, str(ENGINE), "stop"], input=json.dumps(payload, ensure_ascii=False).encode(),
+                       capture_output=True, env=env, timeout=120, cwd=NEUTRAL_CWD)
+    out = json.loads(p.stdout.decode("utf-8"))
+    assert set(out) == {"systemMessage"} and "decisão sua" in out["systemMessage"]
+
+
+def test_missing_check_command_escalates_on_the_first_try(repo):
+    set_checks(repo, {"onDone": [{"name": "tests", "cmd": "okeanos-no-such-tool --check"}]})
+    session_start(repo)
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    code, out = stop(repo)
+    assert set(out) == {"systemMessage"}
+    assert "ambiente" in out["systemMessage"] and "okeanos-no-such-tool" in out["systemMessage"]
 
 
 def test_handoff_line_lets_the_agent_stop_with_a_message(repo):
@@ -460,6 +583,66 @@ def test_oversized_diff_warns(repo):
     assert set(out) == {"systemMessage"} and "limite 5" in out["systemMessage"]
 
 
+def test_oversized_diff_warns_again_only_when_it_grows_a_band(repo):
+    set_checks(repo, {"maxChangedLines": 5})
+    session_start(repo)
+    (repo / "src" / "big.py").write_text("".join(f"X{i} = {i}\n" for i in range(20)))
+    git(repo, "add", "-A")
+    assert "limite 5" in stop(repo)[1]["systemMessage"]
+    (repo / "src" / "big.py").write_text("".join(f"X{i} = {i}\n" for i in range(21)))
+    git(repo, "add", "-A")
+    assert stop(repo) == (0, None)  # same band of 100 lines: already told
+    (repo / "src" / "big.py").write_text("".join(f"X{i} = {i}\n" for i in range(250)))
+    git(repo, "add", "-A")
+    assert "250 linhas alteradas" in stop(repo)[1]["systemMessage"]
+
+
+def test_size_warning_is_not_lost_behind_a_review_block(repo):
+    set_checks(repo, {"maxChangedLines": 5})
+    session_start(repo)
+    (repo / "src" / "big.py").write_text("".join(f"X{i} = {i}\n" for i in range(20)) + "import os  # noqa\n")
+    git(repo, "add", "-A")
+    assert stop(repo)[1]["decision"] == "block"  # the suppression is told first
+    assert "limite 5" in stop(repo)[1]["systemMessage"]
+
+
+def test_files_left_out_as_too_big_are_told_once(repo):
+    session_start(repo)
+    (repo / "graph.json").write_text('{"n": 1}\n' * 150_000)  # ~1.4 MB of generated data
+    git(repo, "add", "graph.json")
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed\n")
+    code, out = stop(repo)
+    assert "graph.json" in out["systemMessage"] and "fora" in out["systemMessage"]
+    (repo / "src" / "calc.py").write_text(SRC_FILE + "# changed again\n")
+    assert stop(repo) == (0, None)
+
+
+def timed_stop(root):
+    start = time.monotonic()
+    out = stop(root)
+    return time.monotonic() - start, out
+
+
+def test_huge_generated_file_does_not_slow_the_stop_down(repo, tmp_path):
+    # Regression: every stop diffed a 38 MB staged graph.json four times (34 s per turn).
+    def change(root):
+        session_start(root)
+        (root / "src" / "calc.py").write_text(SRC_FILE + "import os  # noqa\n")
+
+    small = tmp_path / "small"
+    shutil.copytree(repo, small)
+    change(small)
+    change(repo)
+    (repo / "graph.json").write_text("".join(f'{{"n": {i}, "label": "node {i}"}}\n' for i in range(600_000)))
+    git(repo, "add", "graph.json")
+
+    small_time, small_out = timed_stop(small)
+    big_time, big_out = timed_stop(repo)
+    assert "supressão nova em src/calc.py" in big_out[1]["reason"]
+    assert big_out == small_out
+    assert big_time < small_time * 3 + 0.5, (big_time, small_time)
+
+
 # ---------------------------------------------------------------------------
 # prompt: route reminder
 # ---------------------------------------------------------------------------
@@ -539,10 +722,25 @@ def test_every_metrics_event_names_the_agent(repo):
     assert all(e["agent"] == "claude" for e in events)
 
 
+def test_hooks_json_runs_the_engine_directly_and_skips_without_python(tmp_path):
+    # No second shell per tool call; without python3 the hook still exits 0 and stays silent.
+    wiring = json.loads((ENGINE.parent / "hooks.json").read_text())
+    command = wiring["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert "/hooks/okeanos.py" in command and "hooks/run" not in command
+    sh = shutil.which("sh")
+    if not sh:
+        pytest.skip("no sh")
+    empty_path = tmp_path / "bin"
+    empty_path.mkdir()
+    p = subprocess.run([sh, "-c", command], capture_output=True, text=True, timeout=30,
+                       env={"PATH": str(empty_path), "CLAUDE_PLUGIN_ROOT": str(ENGINE.parent.parent)})
+    assert (p.returncode, p.stdout) == (0, "")
+
+
 def test_hooks_json_wires_the_claude_dialect():
     wiring = json.loads((ENGINE.parent / "hooks.json").read_text())
     commands = [h["command"] for groups in wiring["hooks"].values() for g in groups for h in g["hooks"]
-                if "/hooks/run" in h["command"]]
+                if "/hooks/run" in h["command"] or "/hooks/okeanos.py" in h["command"]]
     assert commands and all("--agent claude" in c for c in commands)
 
 
@@ -983,6 +1181,11 @@ def asks_for_ruler(out):
     assert RULER in reason
     assert reason.splitlines()[-1] == f"Para aprovar: okeanos aprovar {RULER}"
     return reason
+
+
+def test_narrowing_a_done_command_with_paths_asks(ruled):
+    # paths makes a check run less often: that loosens the ruler.
+    asks_for_ruler(ruler_edit(ruled, '"cmd": "ruff check ."}', '"cmd": "ruff check .", "paths": ["src/**"]}')[1])
 
 
 def test_changing_a_done_command_asks(ruled):

@@ -11,7 +11,9 @@ import time
 
 def run(cmd, cwd, timeout=10, shell=False, env=None):
     try:
-        p = subprocess.run(cmd, cwd=cwd, shell=shell, capture_output=True, text=True, timeout=timeout, env=env)
+        # errors="replace": output in another encoding (cmd.exe's code page) must not turn into a failure.
+        p = subprocess.run(cmd, cwd=cwd, shell=shell, capture_output=True, text=True, errors="replace",
+                           timeout=timeout, env=env)
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except subprocess.TimeoutExpired:
         return 124, f"timed out after {timeout}s"
@@ -29,16 +31,32 @@ def committed(root, rel):
     return git(root, "cat-file", "-e", f"HEAD:{rel}") is not None
 
 
+# root -> <git-common-dir>. A hook asks for it several times (state, approvals, fallback): one git call.
+_COMMON_DIRS = {}
+
+
 def repo_root(cwd):
-    code, out = run(["git", "rev-parse", "--show-toplevel"], cwd)
-    return out.strip() if code == 0 else None
+    """The worktree root in the OS's own path form. On Windows git prints C:/x/y while os.path builds
+    C:\\x\\y, and every "is this path inside the repo" check compares the two."""
+    code, out = run(["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], cwd)
+    lines = out.strip().splitlines() if code == 0 else []
+    if len(lines) == 2:
+        root = os.path.normpath(lines[0])
+        _COMMON_DIRS[root] = os.path.normpath(lines[1])
+        return root
+    code, out = run(["git", "rev-parse", "--show-toplevel"], cwd)  # git older than 2.31
+    return os.path.normpath(out.strip()) if code == 0 and out.strip() else None
 
 
 def git_common_dir(root):
-    common = git(root, "rev-parse", "--git-common-dir") if root else None
-    if not common:
+    if not root:
         return None
-    return common if os.path.isabs(common) else os.path.join(root, common)
+    if root not in _COMMON_DIRS:
+        common = git(root, "rev-parse", "--git-common-dir")
+        if not common:
+            return None
+        _COMMON_DIRS[root] = os.path.normpath(common if os.path.isabs(common) else os.path.join(root, common))
+    return _COMMON_DIRS[root]
 
 
 def fallback_dir(root, *sub):

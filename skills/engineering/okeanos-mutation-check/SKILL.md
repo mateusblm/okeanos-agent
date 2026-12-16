@@ -1,6 +1,6 @@
 ---
 name: okeanos-mutation-check
-description: Measure whether the tests of a change actually catch bugs - mutation testing restricted to the changed lines, with each surviving mutant turned into a new test. Use after implementation of a big feature, an epic, or critical logic (money, permissions, data integrity), or when the user asks whether the tests are good enough.
+description: Check that a change's tests catch bugs - mutation testing on the changed lines, each surviving mutant turned into a test. Use after a big feature, an epic, or critical logic (money, permissions, data integrity), or when asked if the tests are good enough.
 ---
 
 # Mutation check

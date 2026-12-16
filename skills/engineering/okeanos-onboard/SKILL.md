@@ -1,6 +1,6 @@
 ---
 name: okeanos-onboard
-description: Read a project that lacks Okeanos context and write it - a short, human-approved context file (CLAUDE.md in Claude Code, AGENTS.md in other agents) and the docs/agents/checks.json the Okeanos hooks run. Use at the start of a session in a repo without that context file or checks.json, or when the user asks to create or refresh the project's context file or the docs/agents/verificar.md verification script.
+description: Write the Okeanos context a repo lacks - a short, approved context file (CLAUDE.md or AGENTS.md) and docs/agents/checks.json. Use at session start in a repo missing either, or when asked to refresh them or docs/agents/verificar.md.
 metadata:
   credits:
     skill: create-verification-skill
@@ -109,7 +109,7 @@ The same shape for other stacks (use what the project really has):
 | PHP | `vendor/bin/php-cs-fixer fix {file}` (`.php`) | `vendor/bin/phpstan`, `vendor/bin/phpunit` |
 
 - `onEdit` runs after every edit on the edited file (`{file}` is replaced by its path). Only per-file commands that finish in seconds: formatter, linter. Use `ext` so a linter never runs on a file it can't parse. Leave it empty when the project has neither.
-- `onDone` runs before the agent may stop, whenever code changed in the session: typecheck, tests, build. A failing command blocks the stop and its output goes back to the agent.
+- `onDone` runs before the agent may stop, whenever code changed in the session: typecheck, tests, build. A failing command blocks the stop and its output goes back to the agent. A slow command that only concerns part of the repo (a suite over 30 s, say) can take optional `paths`, glob patterns such as `["game/**", "tests/**"]` (`*` crosses folders): at the end of a turn it runs only when a changed file matches; the pre-push hook still runs it. Propose `paths` only with the user's agreement.
 - Use the project's own scripts and the exact commands CI runs. Never add a tool the project doesn't already use.
 - `maxChangedLines` is the size budget per session; above it the user gets a warning to split the work. Keep 400 unless the user says otherwise.
 - Optional `testPatterns`: extra regexes that identify test files when the project uses an unusual layout. The defaults cover the usual layouts of JS/TS, Python, Go, Java/Kotlin/Scala, C#, Swift, Ruby, PHP, Elixir, Dart and Rust's `tests/` folder. Tests written inline in source files (Rust `#[cfg(test)]` modules) aren't recognised as test files, so the committed-test guard doesn't cover them; say so to the user when the project relies on them.

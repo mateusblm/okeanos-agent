@@ -528,7 +528,7 @@ Legenda: azul = container · tracejado = fronteira (nó de implantação)
 
 ## 8. Conceitos transversais
 
-**Fail-open.** `hooks/run` sai com 0 sem `python3`; `okeanos.py` sai com 0 se o import falha; `cli.handle` transforma qualquer exceção do dialeto ou das regras em "permitir" e, se até o render falhar, devolve saída vazia. Os git hooks só falham com o código 3; qualquer outro erro passa com aviso. A única exceção deliberada é o Cursor: hooks de permissão sempre imprimem JSON, porque o Cursor bloqueia saída que não parseia.
+**Fail-open.** `hooks/run` sai com 0 sem `python3` (no Claude Code o `hooks/hooks.json` faz o mesmo teste no próprio comando e chama o `okeanos.py` direto, para não abrir um segundo shell a cada ferramenta); `okeanos.py` sai com 0 se o import falha; `cli.handle` transforma qualquer exceção do dialeto ou das regras em "permitir" e, se até o render falhar, devolve saída vazia. Os git hooks só falham com o código 3; qualquer outro erro passa com aviso. A única exceção deliberada é o Cursor: hooks de permissão sempre imprimem JSON, porque o Cursor bloqueia saída que não parseia.
 
 **Aprovações e autoaprovação.** A ameaça principal é o agente se autoaprovar. Três camadas: a CLI exige TTY e recusa com `CLAUDECODE`, `CODEX_*` ou `CURSOR_AGENT` no ambiente; as regras (`self_approval`) negam rodar `aprovar`, `revogar` ou `install --uninstall`, inclusive por interpretador, runner, pseudo-terminal ou com as variáveis de agente removidas, e negam escrever no estado do Okeanos, na reserva, nos git hooks ou nos hooks de projeto com entradas do Okeanos; e a aprovação vale para um alvo exato por 10 minutos.
 

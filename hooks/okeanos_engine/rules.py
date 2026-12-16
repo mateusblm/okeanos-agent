@@ -5,6 +5,7 @@ docs/agents/checks.json (written by the okeanos-onboard skill); state lives unde
 <git-common-dir>/okeanos/, never in the working tree.
 """
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -20,6 +21,10 @@ from .packages import check_package, package_requests
 from .plumbing import committed, fallback_dir, git, load_checks, load_state, run, save_state, state_path, tail
 
 MAX_BLOCKS = 3
+# A check command that the shell can't find: sh, dash, bash, and cmd.exe in English and Portuguese
+# (cmd.exe exits 1 and writes in the console code page, so only the unaccented words are matched).
+COMMAND_MISSING = re.compile(r"command not found|^\S*sh: \d+: .*: not found$|is not recognized as an internal or "
+                             r"external command|reconhecido como um comando interno", re.I | re.M)
 HANDOFF_MARK = "[Okeanos] precisa de você"
 # Still accepted from sessions and agents that started with the old process text.
 HANDOFF_MARKS = (HANDOFF_MARK, "**Okeanos** · precisa de você")
@@ -212,7 +217,7 @@ def check_rm(toks, root):
         if expanded in ("/", "~", os.path.expanduser("~"), "*", ".", ".."):
             return (DENY, f"[Okeanos] `rm -r {target}` apaga demais. Remova caminhos específicos dentro do repositório.")
         absolute = os.path.normpath(expanded if os.path.isabs(expanded) else os.path.join(root or os.getcwd(), expanded))
-        if root and not (absolute == root or absolute.startswith(root + os.sep)) and not absolute.startswith("/tmp/"):
+        if root and not under(absolute, root) and not expanded.startswith("/tmp/"):
             return (DENY, f"[Okeanos] `rm -r` fora do repositório ({target}). Se for intencional, o usuário roda o comando.")
     return None
 
@@ -248,7 +253,7 @@ def scan_secrets(root):
             continue
         try:
             full = os.path.join(root, rel)
-            if os.path.getsize(full) > 1_000_000:
+            if os.path.getsize(full) > BIG_FILE_BYTES:
                 continue
             with open(full, errors="ignore") as f:
                 text = f.read()
@@ -412,7 +417,10 @@ def spawns_pty(segments):
 
 
 def under(path, directory):
-    return path == directory or path.startswith(directory + os.sep)
+    """path is directory or inside it. normcase: on Windows C:\\X and c:/x are the same place."""
+    path = os.path.normcase(os.path.normpath(path))
+    directory = os.path.normcase(os.path.normpath(directory))
+    return path == directory or path.startswith(directory.rstrip(os.sep) + os.sep)
 
 
 def state_dirs(root):
@@ -427,18 +435,22 @@ def state_dirs(root):
 def mentions_state(seg, dirs):
     if STATE_MENTION.search(seg):
         return True
-    return any(re.search(re.escape(d) + r"(/|$|[\s'\"):;,\]])", seg) for d in dirs)
+    # On Windows a command may spell C:\x\okeanos as C:/x/okeanos (or mix both), and /tmp/okeanos
+    # normalizes to \tmp\okeanos: any separator matches any separator.
+    flags = re.I if os.name == "nt" else 0
+    return any(re.search(r"[/\\]".join(re.escape(p) for p in re.split(r"[/\\]", d)) + r"([/\\]|$|[\s'\"):;,\]])",
+                         seg, flags) for d in dirs)
 
 
 def touches_okeanos_state(path, dirs):
     """Okeanos state (git dir and TMPDIR fallback) and the git hooks dir: all belong to the human."""
     path = os.path.normpath(path)
-    return any(under(path, d) for d in dirs) or bool(re.search(r"(^|/)\.git/(okeanos|hooks)(/|$)", path))
+    return any(under(path, d) for d in dirs) or bool(re.search(r"(^|[/\\])\.git[/\\](okeanos|hooks)([/\\]|$)", path))
 
 
 def okeanos_hook_file(path):
     """A project hook file (Codex, Cursor, Copilot) that exists and holds Okeanos entries."""
-    if not HOOK_FILE.search(path) or not os.path.isfile(path):
+    if not HOOK_FILE.search(path.replace(os.sep, "/")) or not os.path.isfile(path):
         return False
     try:
         with open(path, errors="ignore") as f:
@@ -627,9 +639,10 @@ def weakened_test_lines(old_text, new_text):
 def repo_file(root, path):
     """(full, rel) for a path inside the repo, else None."""
     full = os.path.normpath(path if os.path.isabs(path) else os.path.join(root, path))
-    if not full.startswith(root + os.sep):
+    if full == os.path.normpath(root) or not under(full, root):
         return None
-    return full, os.path.relpath(full, root)
+    # git paths and the test patterns use "/", whatever the OS.
+    return full, os.path.relpath(full, root).replace(os.sep, "/")
 
 
 def pre_edit(event, ctx):
@@ -675,7 +688,7 @@ def pre_edit(event, ctx):
 
 RULER = "docs/agents/checks.json"
 RULER_LISTS = ("onDone", "onEdit")
-RULER_FIELDS = ("cmd", "ext", "timeout")  # what a check does; its name is only a label
+RULER_FIELDS = ("cmd", "ext", "timeout", "paths")  # what a check does; its name is only a label
 RULER_SHELL = ("[Okeanos] este comando escreve, move ou apaga a régua de qualidade commitada (" + RULER + "). "
                "Pelo shell não dá para ver se ela fica mais frouxa: mudar exige a sua aprovação. "
                "Para acrescentar checagens ou baixar o maxChangedLines, edite o arquivo com a ferramenta de edição, "
@@ -687,8 +700,8 @@ MAX_LISTED = 8  # items shown in one notice
 def ruler_loosening(old_text, new_text):
     """How new_text loosens the committed checks.json old_text: [] if it doesn't.
 
-    Loosening: invalid JSON or not an object; an onDone/onEdit entry gone or with another cmd, ext or
-    timeout (entries match by those fields, in any order; renaming is fine); maxChangedLines raised,
+    Loosening: invalid JSON or not an object; an onDone/onEdit entry gone or with another cmd, ext,
+    timeout or paths (entries match by those fields, in any order; renaming is fine); maxChangedLines raised,
     not an integer, or removed when the HEAD had one; a testPatterns entry gone.
     """
     try:
@@ -720,7 +733,7 @@ def ruler_loosening(old_text, new_text):
                 left.remove(key)
             else:
                 cmd = entry.get("cmd") if isinstance(entry, dict) else entry
-                found.append(f"{name}: `{cmd}` removido ou alterado (cmd, ext ou timeout)")
+                found.append(f"{name}: `{cmd}` removido ou alterado (cmd, ext, timeout ou paths)")
     old_limit = old.get("maxChangedLines", DEFAULT_MAX_LINES)
     old_limit = old_limit if isinstance(old_limit, int) and not isinstance(old_limit, bool) else DEFAULT_MAX_LINES
     if "maxChangedLines" in new:
@@ -812,31 +825,85 @@ def post_edit(event, ctx):
 # stop: definition of done
 # ---------------------------------------------------------------------------
 
-def changed_files(root, base):
-    files = set()
-    if base:
-        files.update((git(root, "diff", "--name-only", base) or "").splitlines())
-    files.update((git(root, "diff", "--name-only", "HEAD") or "").splitlines())
-    files.update((git(root, "ls-files", "--others", "--exclude-standard") or "").splitlines())
-    return sorted(f for f in files if f)
+# A changed file larger than this that isn't a test (a generated graph, a dump, a bundle) stays out of
+# every diff the stop reads, the line count included: diffing a 38 MB staged graph.json on every stop
+# cost 34 s a turn. The user is told once which files were left out.
+BIG_FILE_BYTES = 1_000_000
 
 
-def fingerprint(root, base, files):
-    h = hashlib.sha256()
-    h.update((git(root, "rev-parse", "HEAD") or "").encode())
-    h.update((git(root, "diff", base or "HEAD", "--no-color", timeout=20) or "").encode())
-    for rel in files:
-        full = os.path.join(root, rel)
-        if os.path.isfile(full) and git(root, "ls-files", "--error-unmatch", rel) is None:
+class SessionChanges:
+    """What changed since base, read from git once per stop and shared by every report."""
+
+    def __init__(self, root, base, checks):
+        self.root, self.base, self.checks = root, base, checks
+        self._raw = self._big = self._numstat = self._diff = None
+        self.untracked = [f for f in (git(root, "ls-files", "--others", "--exclude-standard") or "").splitlines() if f]
+
+    def files(self):
+        files = set(self.untracked)
+        if self.base:
+            files.update((git(self.root, "diff", "--name-only", self.base) or "").splitlines())
+        files.update((git(self.root, "diff", "--name-only", "HEAD") or "").splitlines())
+        return sorted(f for f in files if f)
+
+    def raw(self):
+        """[(fields, path)] of `git diff --raw`: fields are old_mode new_mode old_blob new_blob status."""
+        if self._raw is None:
+            out = git(self.root, "diff", "--raw", "--no-renames", self.base or "HEAD", timeout=20) or ""
+            self._raw = [(meta.lstrip(":").split(), rel) for meta, _, rel in (l.partition("\t") for l in out.splitlines())]
+        return self._raw
+
+    def big(self):
+        """Changed tracked files over BIG_FILE_BYTES on disk that aren't tests."""
+        if self._big is None:
+            self._big = []
+            for _, rel in self.raw():
+                try:
+                    large = os.path.getsize(os.path.join(self.root, rel)) > BIG_FILE_BYTES
+                except OSError:
+                    large = False
+                if large and not is_test(rel, self.checks):
+                    self._big.append(rel)
+        return self._big
+
+    def numstat(self):
+        """[(added, removed, path)] of the tracked changes; added/removed are None for binary files."""
+        if self._numstat is None:
+            self._numstat = []
+            out = git(self.root, "diff", "--numstat", self.base or "HEAD", *pathspec_without(self.big())) or ""
+            for line in out.splitlines():
+                parts = line.split("\t")
+                if len(parts) == 3:
+                    a, r = (int(parts[0]), int(parts[1])) if parts[0].isdigit() and parts[1].isdigit() else (None, None)
+                    self._numstat.append((a, r, parts[2]))
+        return self._numstat
+
+    def diff(self):
+        if self._diff is None:
+            self._diff = session_diff(self.root, self.base, exclude=self.big()) if self.base else {}
+        return self._diff
+
+    def fingerprint(self):
+        """Changes whenever HEAD, the index or a changed file does, without reading the file contents:
+        git's blob ids for what it already hashed, size and mtime for the rest."""
+        h = hashlib.sha256()
+        h.update((git(self.root, "rev-parse", "HEAD") or "").encode())
+        on_disk = list(self.untracked)
+        for fields, rel in self.raw():
+            h.update(f"{' '.join(fields)}\t{rel}\n".encode())
+            if len(fields) >= 4 and set(fields[3]) == {"0"}:  # not hashed yet: changed in the worktree
+                on_disk.append(rel)
+        for rel in sorted(on_disk):
             try:
-                with open(full, "rb") as f:
-                    h.update(f.read(200_000))
-            except Exception:  # noqa: BLE001
-                pass
-    return h.hexdigest()
+                st = os.stat(os.path.join(self.root, rel))
+                h.update(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
+            except OSError:
+                h.update(f"{rel}\0gone\n".encode())
+        return h.hexdigest()
 
 
-def tamper_report(root, base, checks):
+def tamper_report(changes):
+    root, base, checks = changes.root, changes.base, changes.checks
     if not base:
         return []
     notes, deleted = [], set()
@@ -846,7 +913,7 @@ def tamper_report(root, base, checks):
             notes.append(f"teste apagado: {parts[1]}")
             deleted.add(parts[1])
     gone_by_file = []
-    for rel, (added, removed) in session_diff(root, base).items():
+    for rel, (added, removed) in changes.diff().items():
         if rel in deleted or not is_test(rel, checks):
             continue
         added = [t.strip() for _, t in added]
@@ -858,22 +925,18 @@ def tamper_report(root, base, checks):
     return notes + gone_by_file
 
 
-def suppression_report(root, base):
-    if not base:
+def suppression_report(changes):
+    if not changes.base:
         return []
     notes = [f"supressão nova em {rel}: {t.strip()[:80]}"
-             for rel, (added, _) in session_diff(root, base).items() if not is_doc(rel)
+             for rel, (added, _) in changes.diff().items() if not is_doc(rel)
              for _, t in added if SUPPRESSION.search(t)]
     return notes[:10]
 
 
-def changed_lines(root, base):
-    total = 0
-    for line in (git(root, "diff", "--numstat", base or "HEAD") or "").splitlines():
-        parts = line.split("\t")
-        if len(parts) == 3 and parts[0].isdigit() and not re.search(LOCKFILES, parts[2]) and not is_doc(parts[2]):
-            total += int(parts[0]) + int(parts[1])
-    return total
+def changed_lines(changes):
+    return sum(a + r for a, r, path in changes.numstat()
+               if a is not None and not re.search(LOCKFILES, path) and not is_doc(path))
 
 
 # ---------------------------------------------------------------------------
@@ -918,12 +981,19 @@ PY_EXCEPT = re.compile(r"^(?P<ind>\s*)except\b[^:]*:\s*(?P<rest>.*)$")
 ABSTRACT = re.compile(r"@(abc\.)?(abstractmethod|overload)\b|@typing\.overload\b")
 
 
-def session_diff(root, base):
+def pathspec_without(paths):
+    """git pathspec arguments for "everything but these paths" ([] when there's nothing to leave out)."""
+    return ["--", "."] + [f":(exclude,literal){p}" for p in paths] if paths else []
+
+
+def session_diff(root, base, exclude=()):
     """{path: (added, removed)} of the tracked changes since base, uncommitted included,
-    each a list of (line number, text): new numbering for added lines, old for removed ones."""
+    each a list of (line number, text): new numbering for added lines, old for removed ones.
+    Paths in exclude are left out of the diff git produces."""
     files, added, removed, old_n, new_n = {}, None, None, 0, 0
     old_path = None
-    for line in (git(root, "diff", base, "-U0", "--no-color", "--no-ext-diff", timeout=20) or "").splitlines():
+    for line in (git(root, "diff", base, "-U0", "--no-color", "--no-ext-diff", *pathspec_without(exclude),
+                     timeout=20) or "").splitlines():
         if line.startswith("--- "):
             old_path = line[6:] if line.startswith("--- a/") else None
         elif line.startswith("+++ "):
@@ -1127,10 +1197,16 @@ def python_stub_notes(rel, lines):
     return notes
 
 
-def stub_notes(root, diff, checks):
+def stub_notes(changes):
     """Stubs and empty catches in the added lines of non-test code files, untracked files included."""
+    root, diff, checks = changes.root, changes.diff(), changes.checks
     sources = {rel: added for rel, (added, _) in diff.items()}
-    for rel in (git(root, "ls-files", "--others", "--exclude-standard") or "").splitlines()[:500]:
+    for rel in changes.untracked[:500]:
+        try:
+            if os.path.getsize(os.path.join(root, rel)) > BIG_FILE_BYTES:
+                continue
+        except OSError:
+            continue
         text = file_text(root, rel)
         sources[rel] = list(enumerate(text.splitlines(), 1))
     notes = []
@@ -1156,12 +1232,12 @@ def stub_notes(root, diff, checks):
     return notes
 
 
-def quality_notice(root, base, checks, state, ctx):
+def quality_notice(changes, state, ctx):
     """The new findings as one block for the user ('' when there's none). Each finding is told once."""
+    root, base = changes.root, changes.base
     if not base:
         return ""
-    diff = session_diff(root, base)
-    notes = list(dict.fromkeys(ruler_notes(root, base) + config_notes(root, base, diff) + stub_notes(root, diff, checks)))
+    notes = list(dict.fromkeys(ruler_notes(root, base) + config_notes(root, base, changes.diff()) + stub_notes(changes)))
     shown = state.get("quality_shown", [])
     fresh = [n for n in notes if hashlib.sha256(n.encode()).hexdigest()[:16] not in shown]
     if not fresh:
@@ -1173,6 +1249,15 @@ def quality_notice(root, base, checks, state, ctx):
             + "\n- ".join(fresh[:15]))
 
 
+def concerns(check, files):
+    """Whether a check with "paths" (glob patterns; `*` crosses folders, so `game/**` and `*.py` match at any
+    depth) has a changed file to look at. A check without "paths" always runs."""
+    patterns = check.get("paths")
+    if not isinstance(patterns, list) or not patterns:
+        return True
+    return any(fnmatch.fnmatchcase(f, str(p)) for f in files for p in patterns)
+
+
 def stop(event, ctx):
     root = ctx.root
     path = state_path(root, event.session_id)
@@ -1180,52 +1265,56 @@ def stop(event, ctx):
         return Decision()
     state = load_state(path)
     base = state.get("start_head") or git(root, "rev-parse", "HEAD")
-    changed = changed_files(root, base)
-    files = [f for f in changed if not is_doc(f)]
     checks = load_checks(root)
+    changes = SessionChanges(root, base, checks)
+    changed = changes.files()
+    files = [f for f in changed if not is_doc(f)]
     if not files:
         # Docs only, but the ruler (docs/agents/checks.json) is a doc too.
-        notice = quality_notice(root, base, checks, state, ctx) if changed else ""
+        notice = quality_notice(changes, state, ctx) if changed else ""
         if notice:
             save_state(path, state)
             return Decision(message="[Okeanos] " + notice)
         return Decision()
-    fp = fingerprint(root, base, files)
+    fp = changes.fingerprint()
     if fp in (state.get("passed_fp"), state.get("escalated_fp")):
         return Decision()
 
-    failures = []
+    failures, missing = [], 0
     for check in checks.get("onDone", []):
         cmd = check.get("cmd", "")
-        if not cmd:
+        if not cmd or not concerns(check, changed):
             continue
         code, out = run(cmd, root, timeout=int(check.get("timeout", 600)), shell=True)
         if code != 0:
             failures.append(f"[{check.get('name', 'check')}] `{cmd}` falhou:\n{tail(out)}")
+            missing += code in (127, 9009) or bool(COMMAND_MISSING.search(out or ""))
 
-    if failures and any(mark in event.last_message for mark in HANDOFF_MARKS):
-        # The agent says the fix needs a user decision: stop now, but make the failure visible.
+    def escalate(kind, why):
+        """Stop now, the failure in front of the user: another block would only burn a turn."""
+        ctx.log(kind, failures[0].splitlines()[0])
         state["blocks"] = 0
         state["escalated_fp"] = fp
-        notice = quality_notice(root, base, checks, state, ctx)
+        notice = quality_notice(changes, state, ctx)
         save_state(path, state)
-        ctx.log("stop:handoff", failures[0].splitlines()[0])
-        return Decision(message="[Okeanos] o agente parou com a definição de pronto falhando porque a correção "
-                                "depende de uma decisão sua:\n\n" + "\n\n".join(failures)
-                                + ("\n\n" + notice if notice else ""))
+        return Decision(message=f"[Okeanos] {why}:\n\n" + "\n\n".join(failures) + ("\n\n" + notice if notice else ""))
+
+    if failures and any(mark in event.last_message for mark in HANDOFF_MARKS):
+        return escalate("stop:handoff", "o agente parou com a definição de pronto falhando porque a correção "
+                                        "depende de uma decisão sua")
+    if failures and missing == len(failures):
+        return escalate("stop:escalate", "a definição de pronto não roda neste ambiente (comando não encontrado). "
+                                         "Ajuste o ambiente ou o docs/agents/checks.json")
+    if failures and state.get("failed_fp") == fp:
+        return escalate("stop:escalate", "a definição de pronto continua falhando e nada mudou desde a última "
+                                         "tentativa: precisa de você")
 
     if failures:
         state["blocks"] = state.get("blocks", 0) + 1
+        state["failed_fp"] = fp
         ctx.log("stop:block", failures[0].splitlines()[0])
         if state["blocks"] > MAX_BLOCKS:
-            ctx.log("stop:escalate", failures[0].splitlines()[0])
-            state["blocks"] = 0
-            state["escalated_fp"] = fp
-            notice = quality_notice(root, base, checks, state, ctx)
-            save_state(path, state)
-            return Decision(message="[Okeanos] a definição de pronto falhou "
-                                    f"{MAX_BLOCKS} vezes seguidas e precisa de você:\n\n" + "\n\n".join(failures)
-                                    + ("\n\n" + notice if notice else ""))
+            return escalate("stop:escalate", f"a definição de pronto falhou {MAX_BLOCKS} vezes seguidas e precisa de você")
         save_state(path, state)
         return Decision(BLOCK, "[Okeanos] definição de pronto: corrija antes de encerrar "
                                f"(tentativa {state['blocks']}/{MAX_BLOCKS}). Se a correção depende de uma decisão do usuário "
@@ -1235,15 +1324,12 @@ def stop(event, ctx):
 
     state["blocks"] = 0
     warnings = []
-    tamper = tamper_report(root, base, checks)
-    suppressions = suppression_report(root, base)
-    size = changed_lines(root, base)
+    tamper = tamper_report(changes)
+    suppressions = suppression_report(changes)
+    size = changed_lines(changes)
     limit = int(checks.get("maxChangedLines", DEFAULT_MAX_LINES))
-    if size > limit:
-        warnings.append(f"{size} linhas alteradas nesta sessão (limite {limit}): considere dividir em tickets menores.")
-        if state.get("size_logged") != size // 100:
-            state["size_logged"] = size // 100
-            ctx.log("stop:size", size)
+    # Told once per band of 100 lines, when the turn ends: repeating it every turn only buries it.
+    oversized = size > limit and state.get("size_logged") != size // 100
     review = tamper + suppressions
     review_sig = hashlib.sha256("\n".join(review).encode()).hexdigest() if review else ""
     if review and state.get("tamper_sig") != review_sig:
@@ -1256,7 +1342,18 @@ def stop(event, ctx):
     if state.get("passed_fp") != fp:
         ctx.log("stop:pass", f"{size} linhas")
     state["passed_fp"] = fp
-    notice = quality_notice(root, base, checks, state, ctx)
+    if oversized:
+        warnings.append(f"{size} linhas alteradas nesta sessão (limite {limit}): considere dividir em tickets menores.")
+        state["size_logged"] = size // 100
+        ctx.log("stop:size", size)
+    big = changes.big()
+    big_sig = hashlib.sha256("\n".join(big).encode()).hexdigest()[:16] if big else ""
+    if big and state.get("big_told") != big_sig:
+        listed = ", ".join(big[:MAX_LISTED]) + (f" (+{len(big) - MAX_LISTED})" if len(big) > MAX_LISTED else "")
+        warnings.append(f"arquivos com mais de {BIG_FILE_BYTES // 1_000_000} MB ficaram fora da contagem de linhas "
+                        f"e da análise linha a linha (gerados?): {listed}")
+        state["big_told"] = big_sig
+    notice = quality_notice(changes, state, ctx)
     save_state(path, state)
     if tamper:
         warnings.append("testes alterados: " + "; ".join(tamper))
