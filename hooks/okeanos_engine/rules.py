@@ -24,7 +24,15 @@ MAX_BLOCKS = 3
 # A check command that the shell can't find: sh, dash, bash, and cmd.exe in English and Portuguese
 # (cmd.exe exits 1 and writes in the console code page, so only the unaccented words are matched).
 COMMAND_MISSING = re.compile(r"command not found|^\S*sh: \d+: .*: not found$|is not recognized as an internal or "
-                             r"external command|reconhecido como um comando interno", re.I | re.M)
+                             r"external command|reconhecido como um comando interno"
+                             r"|^.*python[\w.]*(?:\.exe)?: No module named \S+\s*$", re.I | re.M)
+# What tells one failure from another: lines naming a failure, without durations, paths and long numbers
+# (timestamps, ids, ports), which change on every run. Small numbers stay: "38/39 passed" is a different failure.
+FAILURE_LINE = re.compile(r"\b(fail|failed|failure|error|errors|exception|assert)\b", re.I)
+FAILURE_NOISE = [(re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:ms|s|sec|seconds)\b"), "<t>"),
+                 (re.compile(r"\S*[\\/]\S*"), "<path>"),
+                 (re.compile(r"\b[0-9a-f]{7,}\b", re.I), "<id>"),
+                 (re.compile(r"\d{4,}"), "<n>")]
 HANDOFF_MARK = "[Okeanos] precisa de você"
 # Still accepted from sessions and agents that started with the old process text.
 HANDOFF_MARKS = (HANDOFF_MARK, "**Okeanos** · precisa de você")
@@ -1258,6 +1266,18 @@ def concerns(check, files):
     return any(fnmatch.fnmatchcase(f, str(p)) for f in files for p in patterns)
 
 
+def failure_sig(name, out):
+    """Same check failing the same way, whatever the run: the failure lines without run-to-run noise."""
+    lines = [l.strip() for l in (out or "").splitlines() if FAILURE_LINE.search(l)]
+    lines = lines or [l.strip() for l in (out or "").splitlines() if l.strip()]
+    norm = set()
+    for line in lines:
+        for pattern, placeholder in FAILURE_NOISE:
+            line = pattern.sub(placeholder, line)
+        norm.add(line)
+    return hashlib.sha256((name + "\n" + "\n".join(sorted(norm))).encode()).hexdigest()[:16]
+
+
 def stop(event, ctx):
     root = ctx.root
     path = state_path(root, event.session_id)
@@ -1280,14 +1300,17 @@ def stop(event, ctx):
     if fp in (state.get("passed_fp"), state.get("escalated_fp")):
         return Decision()
 
-    failures, missing = [], 0
+    failures, names, sigs, missing = [], [], [], 0
     for check in checks.get("onDone", []):
         cmd = check.get("cmd", "")
         if not cmd or not concerns(check, changed):
             continue
         code, out = run(cmd, root, timeout=int(check.get("timeout", 600)), shell=True)
         if code != 0:
-            failures.append(f"[{check.get('name', 'check')}] `{cmd}` falhou:\n{tail(out)}")
+            name = check.get("name", "check")
+            failures.append(f"[{name}] `{cmd}` falhou:\n{tail(out)}")
+            names.append(name)
+            sigs.append(failure_sig(name, out))
             missing += code in (127, 9009) or bool(COMMAND_MISSING.search(out or ""))
 
     def escalate(kind, why):
@@ -1295,6 +1318,7 @@ def stop(event, ctx):
         ctx.log(kind, failures[0].splitlines()[0])
         state["blocks"] = 0
         state["escalated_fp"] = fp
+        state["told_failures"] = sorted(set(state.get("told_failures", [])) | set(sigs))
         notice = quality_notice(changes, state, ctx)
         save_state(path, state)
         return Decision(message=f"[Okeanos] {why}:\n\n" + "\n\n".join(failures) + ("\n\n" + notice if notice else ""))
@@ -1305,6 +1329,16 @@ def stop(event, ctx):
     if failures and missing == len(failures):
         return escalate("stop:escalate", "a definição de pronto não roda neste ambiente (comando não encontrado). "
                                          "Ajuste o ambiente ou o docs/agents/checks.json")
+    if failures and all(s in state.get("told_failures", []) for s in sigs):
+        # The user already has this failure (game open, service down, a decision pending): blocking every
+        # later turn over it only burns time. A new failure in the same check has another signature.
+        ctx.log("stop:known", failures[0].splitlines()[0])
+        state["blocks"] = 0
+        state["escalated_fp"] = fp
+        notice = quality_notice(changes, state, ctx)
+        save_state(path, state)
+        return Decision(message="[Okeanos] a definição de pronto continua falhando como antes, numa falha que "
+                                f"você já recebeu nesta sessão: {', '.join(names)}." + ("\n\n" + notice if notice else ""))
     if failures and state.get("failed_fp") == fp:
         return escalate("stop:escalate", "a definição de pronto continua falhando e nada mudou desde a última "
                                          "tentativa: precisa de você")
