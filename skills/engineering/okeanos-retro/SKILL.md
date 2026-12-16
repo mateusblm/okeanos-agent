@@ -18,7 +18,7 @@ The user has asked for a **retrospective**. You are suggesting improvements to t
 
    Then read the measurements, not impressions. Developers in a 2025 RCT believed AI made them about 20% faster when it made them 19% slower; a retro built on how the session felt repeats that error. The Okeanos hooks log every gate event as one JSON per line (`ts`, `agent`, `session`, `branch`, `kind`, `detail`) to `$(git rev-parse --git-common-dir)/okeanos/metrics.jsonl`, or, when the git dir is read-only (a sandboxed agent), to the fallback `<TMPDIR>/okeanos/<hash>/metrics.jsonl`. Run `okeanos metrics <days>` (for example `okeanos metrics 7`) to count events by `kind` and by agent across both files; its header names the files it read, so open those for `detail` and `session`. The fallback lives under TMPDIR, which the system may wipe on reboot: if the counts look short, say so instead of reading the gap as a quiet period. Summarize the period under review by `kind`:
 
-   - `stop:block` / `stop:escalate`: the definition of done failed (which command, how often, whether it reached the user).
+   - `stop:block` / `stop:escalate` / `stop:known` (a failure the user already had, not blocked again): the definition of done failed (which command, how often, whether it reached the user).
    - `stop:tamper` / `stop:suppression`: tests loosened, lint or type checks silenced.
    - `stop:size`: sessions that went over the line budget.
    - `pre-bash:deny` / `pre-bash:ask`, `pre-edit:ask`: dangerous commands, unknown packages, edits to committed tests.
